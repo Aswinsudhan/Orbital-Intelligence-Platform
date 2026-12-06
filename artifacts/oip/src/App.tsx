@@ -1,9 +1,10 @@
 import { useEffect } from "react";
-import { Switch, Route, Router as WouterRouter } from "wouter";
+import { Switch, Route, Router as WouterRouter, useLocation } from "wouter";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Layout } from "@/components/layout/Layout";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import NotFound from "@/pages/not-found";
 
 import Landing from "@/pages/landing";
@@ -20,11 +21,20 @@ import About from "@/pages/about";
 import Launches from "@/pages/launches";
 import LiveOrbitalView from "@/pages/live-orbital-view";
 
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: 1,
+      refetchOnWindowFocus: false,
+    },
+  },
+});
 
 function Router() {
+  const [location] = useLocation();
+
   return (
-    <>
+    <ErrorBoundary resetKey={location}>
       <Switch>
         <Route path="/" component={Landing} />
         <Route path="/dashboard">
@@ -67,7 +77,7 @@ function Router() {
           <Layout><NotFound /></Layout>
         </Route>
       </Switch>
-    </>
+    </ErrorBoundary>
   );
 }
 

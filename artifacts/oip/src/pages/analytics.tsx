@@ -1,120 +1,295 @@
-import { useGetCongestionData, getGetCongestionDataQueryKey, useGetOrbitDistribution, getGetOrbitDistributionQueryKey } from "@workspace/api-client-react";
+import {
+  useGetCongestionData,
+  getGetCongestionDataQueryKey,
+  useGetOrbitDistribution,
+  getGetOrbitDistributionQueryKey,
+} from "@workspace/api-client-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from "recharts";
+import { Button } from "@/components/ui/button";
+import { RotateCcw } from "lucide-react";
+import {
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+  PieChart,
+  Pie,
+  Cell,
+  Legend,
+  AreaChart,
+  Area,
+} from "recharts";
 
 const ORBIT_COLORS: Record<string, string> = {
-  "LEO":            "#00d4ff",   // cyan
-  "MEO":            "#a855f7",   // violet
-  "GEO":            "#f59e0b",   // amber
-  "HEO":            "#22c55e",   // green
-  "Debris/R-Bodies":"#ef4444",   // red
-  "Unknown":        "#94a3b8",   // slate
+  LEO: "#0ea5e9",
+  MEO: "#8b5cf6",
+  GEO: "#eab308",
+  HEO: "#22c55e",
+  "Debris/R-Bodies": "#ef4444",
+  Unknown: "#64748b",
 };
-const FALLBACK_COLORS = ["#00d4ff","#a855f7","#f59e0b","#22c55e","#ef4444","#94a3b8","#ec4899","#f97316","#14b8a6"];
+const FALLBACK_COLORS = ["#0ea5e9", "#8b5cf6", "#eab308", "#22c55e", "#ef4444", "#64748b"];
+
+function formatShortDate(val: string) {
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return String(val ?? "");
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
 
 export default function Analytics() {
-  const { data: congestion, isLoading: isLoadingCongestion } = useGetCongestionData({ query: { queryKey: getGetCongestionDataQueryKey() } });
-  const { data: distribution, isLoading: isLoadingDist } = useGetOrbitDistribution({ query: { queryKey: getGetOrbitDistributionQueryKey() } });
+  const {
+    data: congestion,
+    isLoading: isLoadingCongestion,
+    isError: isCongestionError,
+    refetch: refetchCongestion,
+  } = useGetCongestionData({ query: { queryKey: getGetCongestionDataQueryKey() } });
+
+  const {
+    data: distribution,
+    isLoading: isLoadingDist,
+    isError: isDistError,
+    refetch: refetchDist,
+  } = useGetOrbitDistribution({ query: { queryKey: getGetOrbitDistributionQueryKey() } });
 
   const isLoading = isLoadingCongestion || isLoadingDist;
+  const isError = isCongestionError || isDistError;
 
   if (isLoading) {
     return (
-      <div className="space-y-6 w-full max-w-full">
+      <div className="space-y-5 w-full max-w-full">
         <div>
-          <Skeleton className="h-9 w-48 mb-2" />
-          <Skeleton className="h-5 w-64" />
+          <Skeleton className="h-7 w-48 mb-2" />
+          <Skeleton className="h-4 w-72" />
         </div>
-        <div className="grid gap-6 grid-cols-1 md:grid-cols-2">
-          <Skeleton className="h-[380px] w-full rounded-xl" />
-          <Skeleton className="h-[380px] w-full rounded-xl" />
+        <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
+          <Skeleton className="h-[360px] w-full rounded-md" />
+          <Skeleton className="h-[360px] w-full rounded-md" />
+          <Skeleton className="h-[320px] w-full rounded-md md:col-span-2" />
         </div>
       </div>
     );
   }
 
-  if (!congestion || !distribution) {
+  if (isError) {
     return (
-      <div className="text-center py-12 text-muted-foreground font-mono">
-        No analytics data available.
+      <Card className="p-8 border-border text-center space-y-3">
+        <p className="text-sm text-muted-foreground">Failed to load orbital congestion analytics.</p>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            refetchCongestion();
+            refetchDist();
+          }}
+          className="gap-1.5"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          Retry
+        </Button>
+      </Card>
+    );
+  }
+
+  const altitudeBands = Array.isArray(congestion?.altitudeBands) ? congestion.altitudeBands : [];
+  const historyPoints = Array.isArray(congestion?.history) ? congestion.history : [];
+  const orbitDist = Array.isArray(distribution) ? distribution : [];
+
+  if (!congestion && orbitDist.length === 0) {
+    return (
+      <div className="text-center py-12 text-sm text-muted-foreground font-mono border border-border rounded-md bg-card">
+        No analytics data available. Sync catalog telemetry from Admin.
       </div>
     );
   }
 
   return (
-    <div className="space-y-6 w-full max-w-full">
+    <div className="space-y-5 w-full max-w-full">
       <div>
-        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">Orbital Analytics</h1>
-        <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">Density mapping and historical congestion analysis across altitude shells</p>
+        <h1 className="text-xl sm:text-2xl font-semibold tracking-tight">Orbital Congestion & Analytics</h1>
+        <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
+          Spatial density distribution across altitude shells, orbital regimes, and ingestion history
+        </p>
       </div>
 
-      <div className="grid gap-6 grid-cols-1 md:grid-cols-2">
+      <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
         {/* Congestion Bar Chart */}
-        <Card className="min-w-0 overflow-hidden">
+        <Card className="min-w-0 overflow-hidden border-border">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base sm:text-lg">Congestion by Altitude Band</CardTitle>
-            <CardDescription className="text-xs">Object count grouped by 100km altitude bands</CardDescription>
+            <CardTitle className="text-sm sm:text-base font-semibold">Congestion by Altitude Band</CardTitle>
+            <CardDescription className="text-xs">Tracked satellites grouped by 200 km altitude shell</CardDescription>
           </CardHeader>
-          <CardContent className="h-[320px] sm:h-[400px] p-2 min-w-0">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={congestion.altitudeBands}
-                layout="vertical"
-                margin={{ top: 5, right: 15, left: 0, bottom: 5 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="hsl(var(--border))" />
-                <XAxis type="number" tick={{fill: 'hsl(var(--muted-foreground))', fontSize: 11}} tickLine={false} axisLine={false} />
-                <YAxis dataKey="label" type="category" width={70} tick={{fill: 'hsl(var(--muted-foreground))', fontSize: 10}} tickLine={false} axisLine={false} />
-                <Tooltip 
-                  contentStyle={{ backgroundColor: 'hsl(var(--card))', borderColor: 'hsl(var(--border))', color: 'hsl(var(--foreground))', borderRadius: '8px', fontSize: '12px' }}
-                  itemStyle={{ color: 'hsl(var(--primary))' }}
-                  cursor={{fill: 'hsl(var(--muted)/0.5)'}}
-                />
-                <Bar dataKey="count" fill="hsl(var(--primary))" radius={[0, 4, 4, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+          <CardContent className="h-[320px] sm:h-[380px] p-2 min-w-0">
+            {altitudeBands.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-xs text-muted-foreground font-mono">
+                No altitude distribution data available.
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={altitudeBands}
+                  layout="vertical"
+                  margin={{ top: 8, right: 16, left: 4, bottom: 8 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="hsl(var(--border))" />
+                  <XAxis
+                    type="number"
+                    tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }}
+                    tickLine={false}
+                    axisLine={false}
+                  />
+                  <YAxis
+                    dataKey="label"
+                    type="category"
+                    width={86}
+                    tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }}
+                    tickLine={false}
+                    axisLine={false}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: "hsl(var(--card))",
+                      borderColor: "hsl(var(--border))",
+                      color: "hsl(var(--foreground))",
+                      borderRadius: "6px",
+                      fontSize: "12px",
+                    }}
+                    itemStyle={{ color: "hsl(var(--primary))" }}
+                    cursor={{ fill: "hsl(var(--muted) / 0.4)" }}
+                  />
+                  <Bar dataKey="count" name="Objects" fill="hsl(var(--primary))" radius={[0, 3, 3, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
           </CardContent>
         </Card>
 
         {/* Orbit Type Distribution Pie Chart */}
-        <Card className="min-w-0 overflow-hidden">
+        <Card className="min-w-0 overflow-hidden border-border">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base sm:text-lg">Orbit Type Distribution</CardTitle>
-            <CardDescription className="text-xs">Proportional breakdown of tracked objects</CardDescription>
+            <CardTitle className="text-sm sm:text-base font-semibold">Orbit Type Distribution</CardTitle>
+            <CardDescription className="text-xs">Proportional breakdown of tracked orbital objects</CardDescription>
           </CardHeader>
-          <CardContent className="h-[320px] sm:h-[400px] p-2 min-w-0">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart margin={{ top: 10, right: 10, bottom: 10, left: 10 }}>
-                <Pie
-                  data={distribution}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={65}
-                  outerRadius={105}
-                  paddingAngle={2}
-                  dataKey="count"
-                  nameKey="orbitType"
-                >
-                  {distribution.map((entry, index) => (
-                    <Cell
-                      key={`cell-${index}`}
-                      fill={ORBIT_COLORS[entry.orbitType] ?? FALLBACK_COLORS[index % FALLBACK_COLORS.length]}
-                    />
-                  ))}
-                </Pie>
-                <Tooltip 
-                  contentStyle={{ backgroundColor: 'hsl(var(--card))', borderColor: 'hsl(var(--border))', borderRadius: '8px', fontSize: '12px' }}
-                  itemStyle={{ color: 'hsl(var(--foreground))' }}
-                  formatter={(value: any, name: string, props: any) => [`${value} (${props.payload.percentage.toFixed(1)}%)`, name]}
-                />
-                <Legend 
-                  verticalAlign="bottom" 
-                  height={36} 
-                  wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} 
-                />
-              </PieChart>
-            </ResponsiveContainer>
+          <CardContent className="h-[320px] sm:h-[380px] p-2 min-w-0">
+            {orbitDist.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-xs text-muted-foreground font-mono">
+                No orbit regime data available.
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart margin={{ top: 10, right: 10, bottom: 10, left: 10 }}>
+                  <Pie
+                    data={orbitDist}
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={60}
+                    outerRadius={100}
+                    paddingAngle={2}
+                    dataKey="count"
+                    nameKey="orbitType"
+                  >
+                    {orbitDist.map((entry, index) => (
+                      <Cell
+                        key={`cell-${entry.orbitType}-${index}`}
+                        fill={ORBIT_COLORS[entry.orbitType] ?? FALLBACK_COLORS[index % FALLBACK_COLORS.length]}
+                      />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: "hsl(var(--card))",
+                      borderColor: "hsl(var(--border))",
+                      borderRadius: "6px",
+                      fontSize: "12px",
+                    }}
+                    itemStyle={{ color: "hsl(var(--foreground))" }}
+                    formatter={(value: unknown, name: string, item: { payload?: { percentage?: number; payload?: { percentage?: number } } }) => {
+                      const pct = item?.payload?.percentage ?? item?.payload?.payload?.percentage;
+                      const formattedPct = typeof pct === "number" && Number.isFinite(pct) ? ` (${pct.toFixed(1)}%)` : "";
+                      return [`${Number(value ?? 0).toLocaleString()}${formattedPct}`, name];
+                    }}
+                  />
+                  <Legend verticalAlign="bottom" height={36} wrapperStyle={{ fontSize: "11px", paddingTop: "8px" }} />
+                </PieChart>
+              </ResponsiveContainer>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Congestion History Chart */}
+        <Card className="md:col-span-2 min-w-0 overflow-hidden border-border">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm sm:text-base font-semibold">Tracked Population History</CardTitle>
+            <CardDescription className="text-xs">
+              Historical snapshot count of active spacecraft and debris across catalog syncs
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="h-[280px] sm:h-[340px] p-2 min-w-0">
+            {historyPoints.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-xs text-muted-foreground font-mono">
+                No historical congestion snapshots recorded yet.
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={historyPoints} margin={{ top: 10, right: 20, left: 0, bottom: 5 }}>
+                  <defs>
+                    <linearGradient id="colorSat" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#0ea5e9" stopOpacity={0.25} />
+                      <stop offset="95%" stopColor="#0ea5e9" stopOpacity={0} />
+                    </linearGradient>
+                    <linearGradient id="colorDeb" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#ef4444" stopOpacity={0.25} />
+                      <stop offset="95%" stopColor="#ef4444" stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                  <XAxis
+                    dataKey="date"
+                    tickFormatter={formatShortDate}
+                    tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }}
+                    tickLine={false}
+                    axisLine={false}
+                  />
+                  <YAxis
+                    width={55}
+                    tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }}
+                    tickLine={false}
+                    axisLine={false}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: "hsl(var(--card))",
+                      borderColor: "hsl(var(--border))",
+                      borderRadius: "6px",
+                      fontSize: "12px",
+                    }}
+                    labelFormatter={(val) => formatShortDate(String(val ?? ""))}
+                  />
+                  <Legend verticalAlign="bottom" height={32} wrapperStyle={{ fontSize: "11px" }} />
+                  <Area
+                    type="monotone"
+                    dataKey="satellites"
+                    name="Satellites"
+                    stroke="#0ea5e9"
+                    fillOpacity={1}
+                    fill="url(#colorSat)"
+                    stackId="1"
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="debris"
+                    name="Debris / R-Bodies"
+                    stroke="#ef4444"
+                    fillOpacity={1}
+                    fill="url(#colorDeb)"
+                    stackId="1"
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            )}
           </CardContent>
         </Card>
       </div>

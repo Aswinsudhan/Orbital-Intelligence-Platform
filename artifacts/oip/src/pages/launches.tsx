@@ -287,7 +287,7 @@ function Countdown({ target }: { target: string }) {
   const s = Math.floor((diff % 60000) / 1000);
 
   return (
-    <span className="font-mono text-xs sm:text-sm text-cyan-400 tabular-nums font-semibold">
+    <span className="font-mono text-xs sm:text-sm text-primary tabular-nums font-semibold">
       T‑{d > 0 ? `${d}d ` : ""}{String(h).padStart(2, "0")}:{String(m).padStart(2, "0")}:{String(s).padStart(2, "0")}
     </span>
   );
@@ -298,13 +298,13 @@ function LaunchCard({ launch, upcoming }: { launch: Launch; upcoming: boolean })
   const imgSrc = launch.image || DEFAULT_FALLBACK_IMG;
 
   return (
-    <Card className="overflow-hidden hover:border-cyan-500/40 transition-colors">
+    <Card className="overflow-hidden border-border hover:border-primary/40 transition-colors">
       <div className="flex flex-col sm:flex-row">
         <div className="w-full sm:w-52 h-40 sm:h-auto shrink-0 overflow-hidden bg-muted relative">
           <img
             src={imgSrc}
             alt={launch.name}
-            className="w-full h-full object-cover transition-transform duration-300 hover:scale-105"
+            className="w-full h-full object-cover"
             onError={(e) => {
               const target = e.target as HTMLImageElement;
               if (target.src !== DEFAULT_FALLBACK_IMG) {
@@ -316,12 +316,12 @@ function LaunchCard({ launch, upcoming }: { launch: Launch; upcoming: boolean })
         <CardContent className="p-3 sm:p-4 flex-1 space-y-2.5">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
-              <p className="text-[10px] sm:text-xs text-muted-foreground font-medium uppercase tracking-wider mb-0.5">{launch.provider}</p>
-              <h3 className="font-bold text-sm sm:text-base leading-tight truncate text-foreground">{launch.missionName}</h3>
-              <p className="text-xs sm:text-sm text-muted-foreground">{launch.rocket}</p>
+              <p className="text-[10px] sm:text-xs text-muted-foreground font-mono uppercase tracking-wider mb-0.5">{launch.provider}</p>
+              <h3 className="font-semibold text-sm sm:text-base leading-tight truncate text-foreground">{launch.missionName}</h3>
+              <p className="text-xs text-muted-foreground">{launch.rocket}</p>
             </div>
             <div className="flex flex-col items-end gap-1 shrink-0">
-              <span className={`text-[10px] sm:text-xs font-semibold px-2 py-0.5 rounded-full border ${statusColor(launch.statusAbbrev)}`}>
+              <span className={`text-[10px] sm:text-xs font-mono font-medium px-2 py-0.5 rounded border ${statusColor(launch.statusAbbrev)}`}>
                 {launch.status}
               </span>
               {launch.orbit && (
@@ -338,22 +338,22 @@ function LaunchCard({ launch, upcoming }: { launch: Launch; upcoming: boolean })
 
           <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] sm:text-xs text-muted-foreground">
             <span className="flex items-center gap-1">
-              <MapPin className="w-3 h-3 shrink-0 text-cyan-400" />
+              <MapPin className="w-3 h-3 shrink-0 text-primary" />
               <span className="truncate max-w-[220px]">{launch.location}</span>
             </span>
             <span className="flex items-center gap-1">
-              <Globe className="w-3 h-3 shrink-0 text-cyan-400" />
+              <Globe className="w-3 h-3 shrink-0 text-primary" />
               {launch.missionType}
             </span>
             {launch.program && (
               <span className="flex items-center gap-1">
-                <Rocket className="w-3 h-3 shrink-0 text-cyan-400" />
+                <Rocket className="w-3 h-3 shrink-0 text-primary" />
                 {launch.program}
               </span>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
             <span className="flex items-center gap-1.5 text-[10px] sm:text-xs text-muted-foreground font-mono">
               <Calendar className="w-3 h-3" />
               {date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}
@@ -362,7 +362,7 @@ function LaunchCard({ launch, upcoming }: { launch: Launch; upcoming: boolean })
             </span>
             {upcoming && launch.statusAbbrev !== "Success" && (
               <span className="flex items-center gap-1.5">
-                <Clock className="w-3 h-3 text-cyan-400" />
+                <Clock className="w-3 h-3 text-primary" />
                 <Countdown target={launch.launchTime} />
               </span>
             )}
@@ -440,21 +440,21 @@ export default function Launches() {
     <div className="space-y-6 max-w-5xl mx-auto w-full">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">Launch Manifest</h1>
+          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight">Launch Manifest</h1>
           <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
-            Real-time global orbital launch tracking with Launch Library 2 integration
+            Global orbital launch schedule with Launch Library 2 integration
           </p>
         </div>
 
-        <div className="flex rounded-xl border border-border overflow-hidden shrink-0 self-start sm:self-auto bg-card">
+        <div className="flex rounded-md border border-border overflow-hidden shrink-0 self-start sm:self-auto bg-card">
           {(["upcoming", "recent"] as const).map((t) => (
             <button
               key={t}
               type="button"
               onClick={() => setTab(t)}
-              className={`px-4 py-2 text-xs sm:text-sm font-medium transition-colors capitalize min-h-[44px] ${
+              className={`px-3.5 py-1.5 text-xs font-mono uppercase tracking-wider transition-colors h-9 ${
                 tab === t
-                  ? "bg-primary text-primary-foreground font-semibold"
+                  ? "bg-primary text-primary-foreground font-medium"
                   : "bg-card text-muted-foreground hover:text-foreground hover:bg-muted"
               }`}
             >
@@ -472,8 +472,8 @@ export default function Launches() {
               : `${data.total.toLocaleString()} completed launches logged`}
           </span>
           {isUsingFallback && (
-            <span className="text-[11px] text-cyan-400 bg-cyan-950/40 border border-cyan-500/30 px-2 py-0.5 rounded-full flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse"></span> Verified Manifest
+            <span className="text-[11px] text-muted-foreground bg-muted/40 border border-border px-2 py-0.5 rounded flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-primary" /> Cached Manifest
             </span>
           )}
         </div>

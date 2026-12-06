@@ -3,87 +3,76 @@ import { Shield, Database, Activity, Cpu } from "lucide-react";
 
 export default function About() {
   return (
-    <div className="space-y-6 sm:space-y-8 max-w-4xl mx-auto py-4 sm:py-8 w-full">
+    <div className="space-y-6 max-w-4xl mx-auto py-2 sm:py-4 w-full">
       <div>
-        <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold tracking-tight mb-2 sm:mb-4">About OIP</h1>
-        <p className="text-base sm:text-lg text-muted-foreground leading-relaxed">
-          The Orbital Intelligence Platform is a comprehensive mission control interface for tracking 
-          artificial satellites, orbital debris, and assessing collision risks in Earth's orbit.
+        <h1 className="text-xl sm:text-2xl font-semibold tracking-tight mb-1.5">About OIP</h1>
+        <p className="text-sm text-muted-foreground leading-relaxed">
+          The Orbital Intelligence Platform is a ground-station interface for tracking active
+          satellites, orbital debris, and screening conjunction hazards in Earth orbit.
         </p>
       </div>
 
-      <div className="grid gap-4 sm:gap-6 grid-cols-1 md:grid-cols-2">
-        <Card className="bg-card/50">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base sm:text-lg">
-              <Database className="w-5 h-5 text-primary" />
+      <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
+        <Card className="border-border">
+          <CardHeader className="pb-2">
+            <CardTitle className="flex items-center gap-2 text-sm sm:text-base font-semibold">
+              <Database className="w-4 h-4 text-primary" />
               Data Sources
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-sm text-muted-foreground space-y-2 leading-relaxed">
+          <CardContent className="text-xs sm:text-sm text-muted-foreground space-y-2 leading-relaxed">
             <p>
-              OIP ingests real-time Two-Line Element (TLE) sets primarily from <strong>CelesTrak</strong>, 
-              providing high-fidelity orbital data for active satellites, rocket bodies, and debris.
+              OIP ingests Two-Line Element (TLE) sets from <strong>CelesTrak</strong> GP feeds,
+              covering active payloads, rocket bodies, and fragmentation debris.
             </p>
             <p>
-              Data is periodically refreshed via an automated internal scheduler to ensure risk models and
-              positional propagation remain accurate.
+              Catalog updates can be triggered manually or scheduled periodically through the Admin
+              control panel.
             </p>
           </CardContent>
         </Card>
 
-        <Card className="bg-card/50">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base sm:text-lg">
-              <Shield className="w-5 h-5 text-primary" />
+        <Card className="border-border">
+          <CardHeader className="pb-2">
+            <CardTitle className="flex items-center gap-2 text-sm sm:text-base font-semibold">
+              <Shield className="w-4 h-4 text-primary" />
               Risk Engine
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-sm text-muted-foreground space-y-2 leading-relaxed">
+          <CardContent className="text-xs sm:text-sm text-muted-foreground space-y-2 leading-relaxed">
             <p>
-              The proprietary Risk Engine evaluates multiple orbital parameters to assign a threat score (0-100) 
-              to space assets.
-            </p>
-            <p>
-              Factors include local orbit congestion, historical close approach frequency, 
-              object maneuverability (active vs debris), and calculated collision probability.
+              The Risk Engine scores cataloged objects on a 0–100 threat index using altitude-shell
+              debris proximity, orbital regime congestion, catalog age, and close-approach density.
             </p>
           </CardContent>
         </Card>
 
-        <Card className="bg-card/50">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base sm:text-lg">
-              <Activity className="w-5 h-5 text-primary" />
+        <Card className="border-border">
+          <CardHeader className="pb-2">
+            <CardTitle className="flex items-center gap-2 text-sm sm:text-base font-semibold">
+              <Activity className="w-4 h-4 text-primary" />
               Orbital Analytics
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-sm text-muted-foreground space-y-2 leading-relaxed">
+          <CardContent className="text-xs sm:text-sm text-muted-foreground space-y-2 leading-relaxed">
             <p>
-              OIP provides macro-level analysis of orbital density, mapping congestion across 
-              altitude bands and inclination regimes.
-            </p>
-            <p>
-              Predictive models forecast future congestion trends over 30-day to 1-year horizons 
-              to assist in long-term mission planning and launch window selection.
+              Maps spatial density across 200 km altitude bands and orbital regimes (LEO, MEO, GEO,
+              HEO) alongside multi-horizon congestion projections.
             </p>
           </CardContent>
         </Card>
 
-        <Card className="bg-card/50">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base sm:text-lg">
-              <Cpu className="w-5 h-5 text-primary" />
+        <Card className="border-border">
+          <CardHeader className="pb-2">
+            <CardTitle className="flex items-center gap-2 text-sm sm:text-base font-semibold">
+              <Cpu className="w-4 h-4 text-primary" />
               Architecture
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-sm text-muted-foreground space-y-2 leading-relaxed">
+          <CardContent className="text-xs sm:text-sm text-muted-foreground space-y-2 leading-relaxed">
             <p>
-              Engineered with a high-performance modern web stack featuring React, CesiumJS 3D Earth,
-              SGP4 propagation, Tailwind CSS, Express backend, and Neon PostgreSQL database.
-            </p>
-            <p>
-              Built to meet national-level space situational awareness demonstration standards with zero mock coordinates.
+              Built with React, CesiumJS 3D globe rendering, SGP4 analytical propagation
+              (<code className="font-mono text-xs">satellite.js</code>), Express API, and PostgreSQL.
             </p>
           </CardContent>
         </Card>
