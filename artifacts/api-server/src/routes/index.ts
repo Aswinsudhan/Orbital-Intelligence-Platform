@@ -8,6 +8,7 @@ import collisionsRouter from "./collisions";
 import launchesRouter from "./launches";
 import adminRouter from "./admin";
 import orbitalRouter from "./orbital";
+import historyRouter from "./history";
 
 const router: IRouter = Router();
 
@@ -18,6 +19,7 @@ router.use("/analytics", analyticsRouter);
 router.use("/risk", riskRouter);
 router.use("/collisions", collisionsRouter);
 router.use("/launches", launchesRouter);
+router.use("/history", historyRouter);
 router.use(orbitalRouter);
 router.use(adminRouter);
 

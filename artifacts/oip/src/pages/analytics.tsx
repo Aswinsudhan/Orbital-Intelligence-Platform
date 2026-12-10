@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import {
   useGetCongestionData,
   getGetCongestionDataQueryKey,
@@ -7,7 +8,51 @@ import {
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { RotateCcw } from "lucide-react";
+
+interface HistoricalAnalyticsResponse {
+  methodologyVersion: string;
+  snapshotCount: number;
+  insufficientData: boolean;
+  trendAvailable: boolean;
+  message: string | null;
+  populationSeries: Array<{
+    snapshotTime: string;
+    totalObjectCount: number;
+    payloadCount: number;
+    debrisCount: number;
+    rocketBodyCount: number;
+    unknownCount: number;
+  }>;
+  latestShellDistribution: Array<{
+    shellLabel: string;
+    totalObjectCount: number;
+    payloadCount: number;
+    debrisCount: number;
+    rocketBodyCount: number;
+    unknownCount: number;
+  }>;
+  tleUpdateStats: {
+    totalRecords: number;
+    distinctObjects: number;
+    updatesLast24h: number;
+    updatesLast7d: number;
+  } | null;
+  anomalyFrequency: {
+    totalEvents: number;
+    suspectedEvents: number;
+    confirmedEvents: number;
+  };
+}
+
+function getApiBase(): string {
+  const raw =
+    (import.meta.env.VITE_API_URL as string | undefined) ||
+    (import.meta.env.VITE_API_BASE_URL as string | undefined) ||
+    "";
+  return raw.replace(/\/+$/, "");
+}
 import {
   BarChart,
   Bar,
@@ -54,6 +99,22 @@ export default function Analytics() {
     isError: isDistError,
     refetch: refetchDist,
   } = useGetOrbitDistribution({ query: { queryKey: getGetOrbitDistributionQueryKey() } });
+
+  const {
+    data: historicalAnalytics,
+    isLoading: isLoadingHistorical,
+    isError: isHistoricalError,
+    refetch: refetchHistorical,
+  } = useQuery<HistoricalAnalyticsResponse>({
+    queryKey: ["historical-analytics"],
+    queryFn: async () => {
+      const res = await fetch(`${getApiBase()}/api/analytics/historical`);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      return res.json();
+    },
+  });
 
   const isLoading = isLoadingCongestion || isLoadingDist;
   const isError = isCongestionError || isDistError;
@@ -289,6 +350,211 @@ export default function Analytics() {
                   />
                 </AreaChart>
               </ResponsiveContainer>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Append-only Altitude Shell Snapshots (Phase 2) */}
+        <Card className="min-w-0 overflow-hidden border-border">
+          <CardHeader className="pb-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <CardTitle className="text-sm sm:text-base font-semibold">
+                  SMA Altitude Shell Census
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Deduplicated 5-class population by semi-major-axis altitude shell
+                </CardDescription>
+              </div>
+              {historicalAnalytics && (
+                <Badge variant="outline" className="text-[10px] font-mono">
+                  {historicalAnalytics.methodologyVersion}
+                </Badge>
+              )}
+            </div>
+          </CardHeader>
+          <CardContent className="h-[280px] sm:h-[340px] p-2 min-w-0">
+            {isLoadingHistorical ? (
+              <div className="h-full flex items-center justify-center">
+                <Skeleton className="h-5/6 w-11/12" />
+              </div>
+            ) : isHistoricalError ? (
+              <div className="h-full flex flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
+                <span>Unable to load shell snapshot analytics.</span>
+                <Button size="sm" variant="outline" onClick={() => refetchHistorical()}>
+                  Retry
+                </Button>
+              </div>
+            ) : !historicalAnalytics || historicalAnalytics.snapshotCount === 0 ? (
+              <div className="h-full flex items-center justify-center text-xs text-muted-foreground font-mono text-center px-4">
+                Historical data is still accumulating.
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={historicalAnalytics.latestShellDistribution}
+                  margin={{ top: 10, right: 16, left: 0, bottom: 16 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                  <XAxis
+                    dataKey="shellLabel"
+                    tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }}
+                    tickLine={false}
+                    axisLine={false}
+                  />
+                  <YAxis
+                    width={45}
+                    tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }}
+                    tickLine={false}
+                    axisLine={false}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: "hsl(var(--card))",
+                      borderColor: "hsl(var(--border))",
+                      borderRadius: "6px",
+                      fontSize: "12px",
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: "11px" }} />
+                  <Bar dataKey="payloadCount" stackId="shell" name="Payload" fill="#0ea5e9" />
+                  <Bar dataKey="debrisCount" stackId="shell" name="Debris" fill="#ef4444" />
+                  <Bar dataKey="rocketBodyCount" stackId="shell" name="Rocket Body" fill="#eab308" />
+                  <Bar dataKey="unknownCount" stackId="shell" name="Unknown" fill="#64748b" />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Append-only Historical Trends & Anomaly Summary */}
+        <Card className="min-w-0 overflow-hidden border-border">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm sm:text-base font-semibold">
+              Historical Catalog & Anomaly Ledger
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Genuine time-series snapshots and rule-based orbital change flags
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="h-[280px] sm:h-[340px] p-3 min-w-0 flex flex-col justify-between">
+            {isLoadingHistorical ? (
+              <Skeleton className="h-full w-full" />
+            ) : isHistoricalError ? (
+              <div className="h-full flex flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
+                <span>Unable to load historical catalog statistics.</span>
+                <Button size="sm" variant="outline" onClick={() => refetchHistorical()}>
+                  Retry
+                </Button>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono">
+                  <div className="p-2.5 rounded-md border border-border bg-muted/20">
+                    <div className="text-muted-foreground text-[10px]">SNAPSHOTS</div>
+                    <div className="text-base font-semibold mt-0.5">
+                      {historicalAnalytics?.snapshotCount ?? 0}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-md border border-border bg-muted/20">
+                    <div className="text-muted-foreground text-[10px]">TLE UPDATES (24H)</div>
+                    <div className="text-base font-semibold mt-0.5">
+                      {historicalAnalytics?.tleUpdateStats
+                        ? historicalAnalytics.tleUpdateStats.updatesLast24h.toLocaleString()
+                        : "N/A"}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-md border border-border bg-muted/20">
+                    <div className="text-muted-foreground text-[10px]">TRACKED IN HISTORY</div>
+                    <div className="text-base font-semibold mt-0.5">
+                      {historicalAnalytics?.tleUpdateStats
+                        ? historicalAnalytics.tleUpdateStats.distinctObjects.toLocaleString()
+                        : "N/A"}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-md border border-border bg-muted/20">
+                    <div className="text-muted-foreground text-[10px]">SUSPECTED ANOMALIES</div>
+                    <div className="text-base font-semibold mt-0.5">
+                      {historicalAnalytics?.anomalyFrequency.suspectedEvents ?? 0}
+                    </div>
+                  </div>
+                </div>
+
+                {!historicalAnalytics || historicalAnalytics.insufficientData ? (
+                  <div className="flex-1 flex items-center justify-center text-xs text-muted-foreground font-mono text-center px-4">
+                    {historicalAnalytics?.message ?? "Historical data is still accumulating."}
+                  </div>
+                ) : (
+                  <div className="flex-1 min-h-0 mt-2">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <AreaChart
+                        data={historicalAnalytics.populationSeries}
+                        margin={{ top: 8, right: 12, left: 0, bottom: 0 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                        <XAxis
+                          dataKey="snapshotTime"
+                          tickFormatter={formatShortDate}
+                          tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }}
+                          tickLine={false}
+                          axisLine={false}
+                        />
+                        <YAxis
+                          width={45}
+                          tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }}
+                          tickLine={false}
+                          axisLine={false}
+                        />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: "hsl(var(--card))",
+                            borderColor: "hsl(var(--border))",
+                            borderRadius: "6px",
+                            fontSize: "12px",
+                          }}
+                          labelFormatter={(val) => new Date(String(val ?? "")).toUTCString()}
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey="payloadCount"
+                          name="Payload"
+                          stroke="#0ea5e9"
+                          fill="#0ea5e9"
+                          fillOpacity={0.2}
+                          stackId="pop"
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey="debrisCount"
+                          name="Debris"
+                          stroke="#ef4444"
+                          fill="#ef4444"
+                          fillOpacity={0.2}
+                          stackId="pop"
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey="rocketBodyCount"
+                          name="Rocket Body"
+                          stroke="#eab308"
+                          fill="#eab308"
+                          fillOpacity={0.2}
+                          stackId="pop"
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey="unknownCount"
+                          name="Unknown"
+                          stroke="#64748b"
+                          fill="#64748b"
+                          fillOpacity={0.2}
+                          stackId="pop"
+                        />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </>
             )}
           </CardContent>
         </Card>

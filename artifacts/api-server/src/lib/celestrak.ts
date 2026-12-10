@@ -1,4 +1,5 @@
 import { logger } from "./logger";
+import { deriveAlpha5Id } from "./historical-service";
 import {
   classifyOrbitRegime,
   classifySpaceObject,
@@ -26,6 +27,19 @@ export interface ParsedSatelliteData {
   raan: number;
   epoch: string;
   isStale: boolean;
+  alpha5Id?: string | null;
+  objectId?: string | null;
+  sourceGroup?: string;
+  rawOmmJson?: Record<string, unknown> | null;
+  meanMotion?: number;
+  argumentOfPerigee?: number;
+  meanAnomaly?: number;
+  bstar?: number;
+  semiMajorAxisKm?: number;
+  perigeeAltitudeKm?: number;
+  apogeeAltitudeKm?: number;
+  orbitalPeriodMinutes?: number;
+  validationStatus?: "valid" | "stale_warning";
 }
 
 export interface ParsedDebrisData {
@@ -40,6 +54,20 @@ export interface ParsedDebrisData {
   eccentricity: number;
   epoch: string;
   isStale: boolean;
+  alpha5Id?: string | null;
+  objectId?: string | null;
+  sourceGroup?: string;
+  rawOmmJson?: Record<string, unknown> | null;
+  meanMotion?: number;
+  raan?: number;
+  argumentOfPerigee?: number;
+  meanAnomaly?: number;
+  bstar?: number;
+  semiMajorAxisKm?: number;
+  perigeeAltitudeKm?: number;
+  apogeeAltitudeKm?: number;
+  orbitalPeriodMinutes?: number;
+  validationStatus?: "valid" | "stale_warning";
 }
 
 export type FeedConnectionState = "connected" | "unavailable" | "stale" | "not_configured" | "error";
@@ -284,9 +312,11 @@ export interface NormalizedRecordResult {
   valid: boolean;
   reason?: string;
   noradId?: number;
+  alpha5Id?: string | null;
   name?: string;
   objectId?: string;
   rawObjectType?: unknown;
+  rawOmmJson?: Record<string, unknown> | null;
   tle1?: string | null;
   tle2?: string | null;
   orbitType?: OrbitRegime;
@@ -295,8 +325,17 @@ export interface NormalizedRecordResult {
   velocityKmS?: number;
   eccentricity?: number;
   raanDeg?: number;
+  meanMotion?: number;
+  argumentOfPerigeeDeg?: number;
+  meanAnomalyDeg?: number;
+  bstar?: number;
+  semiMajorAxisKm?: number;
+  perigeeAltitudeKm?: number;
+  apogeeAltitudeKm?: number;
+  orbitalPeriodMinutes?: number;
   epochIso?: string;
   isStale?: boolean;
+  validationStatus?: "valid" | "stale_warning";
 }
 
 /**
@@ -391,12 +430,20 @@ export function buildValidatedOrbitalRecord(
     return { valid: false, reason: `SGP4 propagation rejected for NORAD ${noradId}: ${state.reason}` };
   }
 
+  const stale = isTleStale(epochUtc, referenceUtc);
+  const radToDeg = 180 / Math.PI;
+  const argPerigeeDeg = Number.isFinite(satrec.argpo) ? satrec.argpo * radToDeg : 0;
+  const meanAnomalyDeg = Number.isFinite(satrec.mo) ? satrec.mo * radToDeg : 0;
+  const bstar = Number.isFinite(satrec.bstar) ? satrec.bstar : 0;
+
   return {
     valid: true,
     noradId,
+    alpha5Id: deriveAlpha5Id(noradId),
     name: (name ?? `NORAD-${noradId}`).trim(),
     objectId: typeof ommItem?.OBJECT_ID === "string" ? ommItem.OBJECT_ID : undefined,
     rawObjectType: ommItem?.OBJECT_TYPE,
+    rawOmmJson: ommItem ? { ...ommItem } : null,
     tle1,
     tle2,
     orbitType,
@@ -405,8 +452,17 @@ export function buildValidatedOrbitalRecord(
     velocityKmS: Math.round(state.speedKmS * 100) / 100,
     eccentricity: Math.round(geometry.eccentricity * 1e7) / 1e7,
     raanDeg: Math.round(geometry.raanDeg * 100) / 100,
+    meanMotion: geometry.meanMotionRevPerDay,
+    argumentOfPerigeeDeg: argPerigeeDeg,
+    meanAnomalyDeg: meanAnomalyDeg,
+    bstar,
+    semiMajorAxisKm: geometry.semiMajorAxisKm,
+    perigeeAltitudeKm: geometry.perigeeKm,
+    apogeeAltitudeKm: geometry.apogeeKm,
+    orbitalPeriodMinutes: geometry.periodMinutes,
     epochIso: epochUtc.toISOString(),
-    isStale: isTleStale(epochUtc, referenceUtc),
+    isStale: stale,
+    validationStatus: stale ? "stale_warning" : "valid",
   };
 }
 
@@ -482,6 +538,20 @@ export async function fetchAllCatalogs(
             eccentricity: rec.eccentricity!,
             epoch: rec.epochIso,
             isStale: Boolean(rec.isStale),
+            alpha5Id: rec.alpha5Id ?? null,
+            objectId: rec.objectId ?? null,
+            sourceGroup: outcome.group,
+            rawOmmJson: rec.rawOmmJson ?? null,
+            meanMotion: rec.meanMotion,
+            raan: rec.raanDeg,
+            argumentOfPerigee: rec.argumentOfPerigeeDeg,
+            meanAnomaly: rec.meanAnomalyDeg,
+            bstar: rec.bstar,
+            semiMajorAxisKm: rec.semiMajorAxisKm,
+            perigeeAltitudeKm: rec.perigeeAltitudeKm,
+            apogeeAltitudeKm: rec.apogeeAltitudeKm,
+            orbitalPeriodMinutes: rec.orbitalPeriodMinutes,
+            validationStatus: rec.validationStatus,
           });
           accepted++;
         }
@@ -505,6 +575,19 @@ export async function fetchAllCatalogs(
         raan: rec.raanDeg!,
         epoch: rec.epochIso,
         isStale: Boolean(rec.isStale),
+        alpha5Id: rec.alpha5Id ?? null,
+        objectId: rec.objectId ?? null,
+        sourceGroup: outcome.group,
+        rawOmmJson: rec.rawOmmJson ?? null,
+        meanMotion: rec.meanMotion,
+        argumentOfPerigee: rec.argumentOfPerigeeDeg,
+        meanAnomaly: rec.meanAnomalyDeg,
+        bstar: rec.bstar,
+        semiMajorAxisKm: rec.semiMajorAxisKm,
+        perigeeAltitudeKm: rec.perigeeAltitudeKm,
+        apogeeAltitudeKm: rec.apogeeAltitudeKm,
+        orbitalPeriodMinutes: rec.orbitalPeriodMinutes,
+        validationStatus: rec.validationStatus,
       });
       accepted++;
     };
@@ -597,6 +680,20 @@ export async function fetchAllCatalogs(
         eccentricity: rec.eccentricity!,
         epoch: rec.epochIso,
         isStale: Boolean(rec.isStale),
+        alpha5Id: rec.alpha5Id ?? null,
+        objectId: rec.objectId ?? null,
+        sourceGroup: outcome.group,
+        rawOmmJson: rec.rawOmmJson ?? null,
+        meanMotion: rec.meanMotion,
+        raan: rec.raanDeg,
+        argumentOfPerigee: rec.argumentOfPerigeeDeg,
+        meanAnomaly: rec.meanAnomalyDeg,
+        bstar: rec.bstar,
+        semiMajorAxisKm: rec.semiMajorAxisKm,
+        perigeeAltitudeKm: rec.perigeeAltitudeKm,
+        apogeeAltitudeKm: rec.apogeeAltitudeKm,
+        orbitalPeriodMinutes: rec.orbitalPeriodMinutes,
+        validationStatus: rec.validationStatus,
       });
       accepted++;
     };

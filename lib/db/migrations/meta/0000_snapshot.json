@@ -1,0 +1,1858 @@
+{
+  "id": "cfc85c5e-d50f-4301-bad2-b151bd5e0165",
+  "prevId": "00000000-0000-0000-0000-000000000000",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "public.anomaly_events": {
+      "name": "anomaly_events",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "bigserial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "norad_id": {
+          "name": "norad_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "detected_at": {
+          "name": "detected_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "anomaly_type": {
+          "name": "anomaly_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "severity": {
+          "name": "severity",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'low'"
+        },
+        "verification_status": {
+          "name": "verification_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'suspected'"
+        },
+        "detection_method": {
+          "name": "detection_method",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "baseline_tle_history_id": {
+          "name": "baseline_tle_history_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "comparison_tle_history_id": {
+          "name": "comparison_tle_history_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "observed_value": {
+          "name": "observed_value",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expected_value": {
+          "name": "expected_value",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "deviation": {
+          "name": "deviation",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "confidence": {
+          "name": "confidence",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "explanation": {
+          "name": "explanation",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "metadata": {
+          "name": "metadata",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "anomaly_events_pair_type_uidx": {
+          "name": "anomaly_events_pair_type_uidx",
+          "columns": [
+            {
+              "expression": "norad_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "baseline_tle_history_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "comparison_tle_history_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "anomaly_type",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "anomaly_events_norad_detected_idx": {
+          "name": "anomaly_events_norad_detected_idx",
+          "columns": [
+            {
+              "expression": "norad_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "detected_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "anomaly_events_severity_detected_idx": {
+          "name": "anomaly_events_severity_detected_idx",
+          "columns": [
+            {
+              "expression": "severity",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "detected_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "anomaly_events_type_detected_idx": {
+          "name": "anomaly_events_type_detected_idx",
+          "columns": [
+            {
+              "expression": "anomaly_type",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "detected_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "anomaly_events_norad_id_space_objects_norad_id_fk": {
+          "name": "anomaly_events_norad_id_space_objects_norad_id_fk",
+          "tableFrom": "anomaly_events",
+          "tableTo": "space_objects",
+          "columnsFrom": [
+            "norad_id"
+          ],
+          "columnsTo": [
+            "norad_id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "anomaly_events_baseline_tle_history_id_tle_history_id_fk": {
+          "name": "anomaly_events_baseline_tle_history_id_tle_history_id_fk",
+          "tableFrom": "anomaly_events",
+          "tableTo": "tle_history",
+          "columnsFrom": [
+            "baseline_tle_history_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "anomaly_events_comparison_tle_history_id_tle_history_id_fk": {
+          "name": "anomaly_events_comparison_tle_history_id_tle_history_id_fk",
+          "tableFrom": "anomaly_events",
+          "tableTo": "tle_history",
+          "columnsFrom": [
+            "comparison_tle_history_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "anomaly_events_severity_chk": {
+          "name": "anomaly_events_severity_chk",
+          "value": "\"anomaly_events\".\"severity\" IN ('low', 'medium', 'high', 'critical')"
+        },
+        "anomaly_events_verification_chk": {
+          "name": "anomaly_events_verification_chk",
+          "value": "\"anomaly_events\".\"verification_status\" IN ('suspected', 'confirmed', 'dismissed')"
+        },
+        "anomaly_events_confidence_chk": {
+          "name": "anomaly_events_confidence_chk",
+          "value": "\"anomaly_events\".\"confidence\" IS NULL OR (\"anomaly_events\".\"confidence\" >= 0 AND \"anomaly_events\".\"confidence\" <= 1)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.collision_events": {
+      "name": "collision_events",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "serial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "object1_norad_id": {
+          "name": "object1_norad_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "object1_name": {
+          "name": "object1_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "object2_norad_id": {
+          "name": "object2_norad_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "object2_name": {
+          "name": "object2_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "miss_distance_km": {
+          "name": "miss_distance_km",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "risk_level": {
+          "name": "risk_level",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'low'"
+        },
+        "probability": {
+          "name": "probability",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "predicted_time": {
+          "name": "predicted_time",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "detected_at": {
+          "name": "detected_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.congestion_history": {
+      "name": "congestion_history",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "serial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "total_objects": {
+          "name": "total_objects",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "satellites": {
+          "name": "satellites",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "debris": {
+          "name": "debris",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "rocket_bodies": {
+          "name": "rocket_bodies",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "recorded_at": {
+          "name": "recorded_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.congestion_shell_snapshots": {
+      "name": "congestion_shell_snapshots",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "bigserial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "snapshot_time": {
+          "name": "snapshot_time",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "altitude_min_km": {
+          "name": "altitude_min_km",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "altitude_max_km": {
+          "name": "altitude_max_km",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "shell_label": {
+          "name": "shell_label",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "orbital_regime": {
+          "name": "orbital_regime",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "total_object_count": {
+          "name": "total_object_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "payload_count": {
+          "name": "payload_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "debris_count": {
+          "name": "debris_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "rocket_body_count": {
+          "name": "rocket_body_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "unknown_count": {
+          "name": "unknown_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "source_metadata": {
+          "name": "source_metadata",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "methodology_version": {
+          "name": "methodology_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'sma_altitude_shell_v1'"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "congestion_shell_snapshot_uidx": {
+          "name": "congestion_shell_snapshot_uidx",
+          "columns": [
+            {
+              "expression": "snapshot_time",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "shell_label",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "orbital_regime",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "methodology_version",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "congestion_shell_time_idx": {
+          "name": "congestion_shell_time_idx",
+          "columns": [
+            {
+              "expression": "snapshot_time",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "congestion_shell_alt_idx": {
+          "name": "congestion_shell_alt_idx",
+          "columns": [
+            {
+              "expression": "altitude_min_km",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "altitude_max_km",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "congestion_shell_regime_time_idx": {
+          "name": "congestion_shell_regime_time_idx",
+          "columns": [
+            {
+              "expression": "orbital_regime",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "snapshot_time",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "congestion_shell_regime_chk": {
+          "name": "congestion_shell_regime_chk",
+          "value": "\"congestion_shell_snapshots\".\"orbital_regime\" IN ('LEO', 'MEO', 'GEO', 'HEO', 'UNKNOWN', 'ALL')"
+        },
+        "congestion_shell_counts_chk": {
+          "name": "congestion_shell_counts_chk",
+          "value": "\"congestion_shell_snapshots\".\"total_object_count\" >= 0 AND \"congestion_shell_snapshots\".\"payload_count\" >= 0 AND \"congestion_shell_snapshots\".\"debris_count\" >= 0 AND \"congestion_shell_snapshots\".\"rocket_body_count\" >= 0 AND \"congestion_shell_snapshots\".\"unknown_count\" >= 0 AND \"congestion_shell_snapshots\".\"total_object_count\" = (\"congestion_shell_snapshots\".\"payload_count\" + \"congestion_shell_snapshots\".\"debris_count\" + \"congestion_shell_snapshots\".\"rocket_body_count\" + \"congestion_shell_snapshots\".\"unknown_count\")"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.data_refreshes": {
+      "name": "data_refreshes",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "serial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'success'"
+        },
+        "satellites_fetched": {
+          "name": "satellites_fetched",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "default": 0
+        },
+        "debris_fetched": {
+          "name": "debris_fetched",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "default": 0
+        },
+        "rocket_bodies_fetched": {
+          "name": "rocket_bodies_fetched",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "default": 0
+        },
+        "error_message": {
+          "name": "error_message",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "triggered_by": {
+          "name": "triggered_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'scheduler'"
+        },
+        "completed_at": {
+          "name": "completed_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.debris": {
+      "name": "debris",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "serial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "norad_id": {
+          "name": "norad_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "object_type": {
+          "name": "object_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'DEBRIS'"
+        },
+        "altitude": {
+          "name": "altitude",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "inclination": {
+          "name": "inclination",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "eccentricity": {
+          "name": "eccentricity",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "epoch": {
+          "name": "epoch",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "tle1": {
+          "name": "tle1",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "tle2": {
+          "name": "tle2",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_updated": {
+          "name": "last_updated",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "debris_norad_idx": {
+          "name": "debris_norad_idx",
+          "columns": [
+            {
+              "expression": "norad_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "debris_type_idx": {
+          "name": "debris_type_idx",
+          "columns": [
+            {
+              "expression": "object_type",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "debris_norad_id_unique": {
+          "name": "debris_norad_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "norad_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.satellites": {
+      "name": "satellites",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "serial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "norad_id": {
+          "name": "norad_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "orbit_type": {
+          "name": "orbit_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'Unknown'"
+        },
+        "altitude": {
+          "name": "altitude",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "inclination": {
+          "name": "inclination",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "velocity": {
+          "name": "velocity",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "eccentricity": {
+          "name": "eccentricity",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "raan": {
+          "name": "raan",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "epoch": {
+          "name": "epoch",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "tle1": {
+          "name": "tle1",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "tle2": {
+          "name": "tle2",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_updated": {
+          "name": "last_updated",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "satellites_norad_idx": {
+          "name": "satellites_norad_idx",
+          "columns": [
+            {
+              "expression": "norad_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "satellites_orbit_idx": {
+          "name": "satellites_orbit_idx",
+          "columns": [
+            {
+              "expression": "orbit_type",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "satellites_norad_id_unique": {
+          "name": "satellites_norad_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "norad_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.risk_scores": {
+      "name": "risk_scores",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "serial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "norad_id": {
+          "name": "norad_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "score": {
+          "name": "score",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "category": {
+          "name": "category",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'low'"
+        },
+        "nearby_debris_count": {
+          "name": "nearby_debris_count",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "default": 0
+        },
+        "orbit_congestion": {
+          "name": "orbit_congestion",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "default": 0
+        },
+        "collision_probability": {
+          "name": "collision_probability",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "default": 0
+        },
+        "satellite_age": {
+          "name": "satellite_age",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "default": 0
+        },
+        "close_approach_frequency": {
+          "name": "close_approach_frequency",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "default": 0
+        },
+        "last_calculated": {
+          "name": "last_calculated",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "risk_scores_norad_id_unique": {
+          "name": "risk_scores_norad_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "norad_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.space_objects": {
+      "name": "space_objects",
+      "schema": "",
+      "columns": {
+        "norad_id": {
+          "name": "norad_id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "alpha5_id": {
+          "name": "alpha5_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "object_id": {
+          "name": "object_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "object_class": {
+          "name": "object_class",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'UNKNOWN'"
+        },
+        "orbit_regime": {
+          "name": "orbit_regime",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'UNKNOWN'"
+        },
+        "first_seen_at": {
+          "name": "first_seen_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "last_seen_at": {
+          "name": "last_seen_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "space_objects_class_idx": {
+          "name": "space_objects_class_idx",
+          "columns": [
+            {
+              "expression": "object_class",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "space_objects_regime_idx": {
+          "name": "space_objects_regime_idx",
+          "columns": [
+            {
+              "expression": "orbit_regime",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "space_objects_last_seen_idx": {
+          "name": "space_objects_last_seen_idx",
+          "columns": [
+            {
+              "expression": "last_seen_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "space_objects_class_chk": {
+          "name": "space_objects_class_chk",
+          "value": "\"space_objects\".\"object_class\" IN ('PAYLOAD', 'ROCKET BODY', 'DEBRIS', 'UNKNOWN')"
+        },
+        "space_objects_regime_chk": {
+          "name": "space_objects_regime_chk",
+          "value": "\"space_objects\".\"orbit_regime\" IN ('LEO', 'MEO', 'GEO', 'HEO', 'UNKNOWN')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.tle_history": {
+      "name": "tle_history",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "bigserial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "norad_id": {
+          "name": "norad_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "object_id": {
+          "name": "object_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "epoch": {
+          "name": "epoch",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ingested_at": {
+          "name": "ingested_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'celestrak'"
+        },
+        "source_group": {
+          "name": "source_group",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "tle_line1": {
+          "name": "tle_line1",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "tle_line2": {
+          "name": "tle_line2",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "raw_omm_json": {
+          "name": "raw_omm_json",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "mean_motion": {
+          "name": "mean_motion",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "eccentricity": {
+          "name": "eccentricity",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "inclination": {
+          "name": "inclination",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "raan": {
+          "name": "raan",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "argument_of_perigee": {
+          "name": "argument_of_perigee",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "mean_anomaly": {
+          "name": "mean_anomaly",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "bstar": {
+          "name": "bstar",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "semi_major_axis_km": {
+          "name": "semi_major_axis_km",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "perigee_altitude_km": {
+          "name": "perigee_altitude_km",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "apogee_altitude_km": {
+          "name": "apogee_altitude_km",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "orbital_period_minutes": {
+          "name": "orbital_period_minutes",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "validation_status": {
+          "name": "validation_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'valid'"
+        },
+        "content_hash": {
+          "name": "content_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "tle_history_norad_hash_uidx": {
+          "name": "tle_history_norad_hash_uidx",
+          "columns": [
+            {
+              "expression": "norad_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "content_hash",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "tle_history_norad_epoch_idx": {
+          "name": "tle_history_norad_epoch_idx",
+          "columns": [
+            {
+              "expression": "norad_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "epoch",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "tle_history_epoch_idx": {
+          "name": "tle_history_epoch_idx",
+          "columns": [
+            {
+              "expression": "epoch",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "tle_history_ingested_idx": {
+          "name": "tle_history_ingested_idx",
+          "columns": [
+            {
+              "expression": "ingested_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "tle_history_norad_id_space_objects_norad_id_fk": {
+          "name": "tle_history_norad_id_space_objects_norad_id_fk",
+          "tableFrom": "tle_history",
+          "tableTo": "space_objects",
+          "columnsFrom": [
+            "norad_id"
+          ],
+          "columnsTo": [
+            "norad_id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "tle_history_ecc_chk": {
+          "name": "tle_history_ecc_chk",
+          "value": "\"tle_history\".\"eccentricity\" >= 0 AND \"tle_history\".\"eccentricity\" < 1"
+        },
+        "tle_history_mm_chk": {
+          "name": "tle_history_mm_chk",
+          "value": "\"tle_history\".\"mean_motion\" > 0"
+        },
+        "tle_history_inc_chk": {
+          "name": "tle_history_inc_chk",
+          "value": "\"tle_history\".\"inclination\" >= 0 AND \"tle_history\".\"inclination\" <= 180"
+        },
+        "tle_history_sma_chk": {
+          "name": "tle_history_sma_chk",
+          "value": "\"tle_history\".\"semi_major_axis_km\" > 0"
+        },
+        "tle_history_period_chk": {
+          "name": "tle_history_period_chk",
+          "value": "\"tle_history\".\"orbital_period_minutes\" > 0"
+        },
+        "tle_history_validation_chk": {
+          "name": "tle_history_validation_chk",
+          "value": "\"tle_history\".\"validation_status\" IN ('valid', 'stale_warning')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.risk_assessments": {
+      "name": "risk_assessments",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "bigserial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "norad_id": {
+          "name": "norad_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "assessment_time": {
+          "name": "assessment_time",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "assessment_version": {
+          "name": "assessment_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "risk_score": {
+          "name": "risk_score",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "risk_level": {
+          "name": "risk_level",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'unvalidated'"
+        },
+        "conjunction_count": {
+          "name": "conjunction_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "minimum_miss_distance_km": {
+          "name": "minimum_miss_distance_km",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "relative_velocity_km_s": {
+          "name": "relative_velocity_km_s",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "tle_history_id": {
+          "name": "tle_history_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "methodology": {
+          "name": "methodology",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "is_validated": {
+          "name": "is_validated",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "assessment_metadata": {
+          "name": "assessment_metadata",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "risk_assessments_norad_time_idx": {
+          "name": "risk_assessments_norad_time_idx",
+          "columns": [
+            {
+              "expression": "norad_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "assessment_time",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "risk_assessments_version_time_idx": {
+          "name": "risk_assessments_version_time_idx",
+          "columns": [
+            {
+              "expression": "assessment_version",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "assessment_time",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "risk_assessments_tle_idx": {
+          "name": "risk_assessments_tle_idx",
+          "columns": [
+            {
+              "expression": "tle_history_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "risk_assessments_level_idx": {
+          "name": "risk_assessments_level_idx",
+          "columns": [
+            {
+              "expression": "risk_level",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "risk_assessments_norad_id_space_objects_norad_id_fk": {
+          "name": "risk_assessments_norad_id_space_objects_norad_id_fk",
+          "tableFrom": "risk_assessments",
+          "tableTo": "space_objects",
+          "columnsFrom": [
+            "norad_id"
+          ],
+          "columnsTo": [
+            "norad_id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "risk_assessments_tle_history_id_tle_history_id_fk": {
+          "name": "risk_assessments_tle_history_id_tle_history_id_fk",
+          "tableFrom": "risk_assessments",
+          "tableTo": "tle_history",
+          "columnsFrom": [
+            "tle_history_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "risk_assessments_score_chk": {
+          "name": "risk_assessments_score_chk",
+          "value": "\"risk_assessments\".\"risk_score\" IS NULL OR (\"risk_assessments\".\"risk_score\" >= 0 AND \"risk_assessments\".\"risk_score\" <= 100)"
+        },
+        "risk_assessments_level_chk": {
+          "name": "risk_assessments_level_chk",
+          "value": "\"risk_assessments\".\"risk_level\" IN ('low', 'medium', 'high', 'critical', 'experimental', 'unvalidated')"
+        },
+        "risk_assessments_miss_chk": {
+          "name": "risk_assessments_miss_chk",
+          "value": "\"risk_assessments\".\"minimum_miss_distance_km\" IS NULL OR \"risk_assessments\".\"minimum_miss_distance_km\" >= 0"
+        },
+        "risk_assessments_relvel_chk": {
+          "name": "risk_assessments_relvel_chk",
+          "value": "\"risk_assessments\".\"relative_velocity_km_s\" IS NULL OR \"risk_assessments\".\"relative_velocity_km_s\" >= 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.model_predictions": {
+      "name": "model_predictions",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "bigserial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "model_name": {
+          "name": "model_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "model_version": {
+          "name": "model_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "prediction_type": {
+          "name": "prediction_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "norad_id": {
+          "name": "norad_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "predicted_at": {
+          "name": "predicted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "prediction_horizon": {
+          "name": "prediction_horizon",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "prediction_target_time": {
+          "name": "prediction_target_time",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "prediction_value": {
+          "name": "prediction_value",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "prediction_metadata": {
+          "name": "prediction_metadata",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "confidence": {
+          "name": "confidence",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "feature_snapshot": {
+          "name": "feature_snapshot",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "training_dataset_version": {
+          "name": "training_dataset_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "model_predictions_model_time_idx": {
+          "name": "model_predictions_model_time_idx",
+          "columns": [
+            {
+              "expression": "model_name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "model_version",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "predicted_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "model_predictions_type_target_idx": {
+          "name": "model_predictions_type_target_idx",
+          "columns": [
+            {
+              "expression": "prediction_type",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "prediction_target_time",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "model_predictions_norad_time_idx": {
+          "name": "model_predictions_norad_time_idx",
+          "columns": [
+            {
+              "expression": "norad_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "predicted_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "model_predictions_norad_id_space_objects_norad_id_fk": {
+          "name": "model_predictions_norad_id_space_objects_norad_id_fk",
+          "tableFrom": "model_predictions",
+          "tableTo": "space_objects",
+          "columnsFrom": [
+            "norad_id"
+          ],
+          "columnsTo": [
+            "norad_id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "model_predictions_confidence_chk": {
+          "name": "model_predictions_confidence_chk",
+          "value": "\"model_predictions\".\"confidence\" IS NULL OR (\"model_predictions\".\"confidence\" >= 0 AND \"model_predictions\".\"confidence\" <= 1)"
+        }
+      },
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {},
+  "schemas": {},
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

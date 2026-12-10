@@ -1,5 +1,17 @@
-import { db, satellitesTable, debrisTable, dataRefreshesTable, congestionHistoryTable } from "@workspace/db";
+import {
+  db,
+  satellitesTable,
+  debrisTable,
+  dataRefreshesTable,
+  congestionHistoryTable,
+  spaceObjectsTable,
+  tleHistoryTable,
+  congestionShellSnapshotsTable,
+  anomalyEventsTable,
+} from "@workspace/db";
+import { desc, inArray } from "drizzle-orm";
 import { fetchAllCatalogs, type FeedConnectionState, type FeedStatusReport } from "./celestrak";
+import { detectDeterministicTleAnomalies, type DetectedAnomalyCandidate } from "./historical-service";
 import { computeAllRiskScores, detectCollisionEvents } from "./risk-engine";
 import { logger } from "./logger";
 import {
@@ -252,9 +264,200 @@ const drizzleStorageAdapter: RefreshStorageAdapter = {
     });
   },
 
+  async upsertSpaceObjectsBatch(chunk) {
+    if (chunk.length === 0) return 0;
+    let written = 0;
+    try {
+      await db.transaction(async (tx) => {
+        await Promise.all(
+          chunk.map((obj) =>
+            tx
+              .insert(spaceObjectsTable)
+              .values({
+                noradId: obj.noradId,
+                alpha5Id: obj.alpha5Id,
+                objectId: obj.objectId,
+                name: obj.name,
+                objectClass: obj.objectClass,
+                orbitRegime: obj.orbitRegime,
+                firstSeenAt: obj.seenAt,
+                lastSeenAt: obj.seenAt,
+                updatedAt: obj.seenAt,
+              })
+              .onConflictDoUpdate({
+                target: spaceObjectsTable.noradId,
+                set: {
+                  alpha5Id: obj.alpha5Id,
+                  objectId: obj.objectId,
+                  name: obj.name,
+                  objectClass: obj.objectClass,
+                  orbitRegime: obj.orbitRegime,
+                  lastSeenAt: obj.seenAt,
+                  updatedAt: obj.seenAt,
+                },
+              }),
+          ),
+        );
+      });
+      written = chunk.length;
+    } catch (batchErr) {
+      logger.warn({ batchErr }, "space_objects batch transaction failed; isolating rows");
+      for (const obj of chunk) {
+        try {
+          await db
+            .insert(spaceObjectsTable)
+            .values({
+              noradId: obj.noradId,
+              alpha5Id: obj.alpha5Id,
+              objectId: obj.objectId,
+              name: obj.name,
+              objectClass: obj.objectClass,
+              orbitRegime: obj.orbitRegime,
+              firstSeenAt: obj.seenAt,
+              lastSeenAt: obj.seenAt,
+              updatedAt: obj.seenAt,
+            })
+            .onConflictDoUpdate({
+              target: spaceObjectsTable.noradId,
+              set: {
+                alpha5Id: obj.alpha5Id,
+                objectId: obj.objectId,
+                name: obj.name,
+                objectClass: obj.objectClass,
+                orbitRegime: obj.orbitRegime,
+                lastSeenAt: obj.seenAt,
+                updatedAt: obj.seenAt,
+              },
+            });
+          written++;
+        } catch (rowErr) {
+          logger.error({ rowErr, noradId: obj.noradId }, "Failed to upsert space_objects row");
+        }
+      }
+    }
+    return written;
+  },
+
+  async insertTleHistoryBatch(chunk) {
+    if (chunk.length === 0) return 0;
+    try {
+      const inserted = await db.transaction(async (tx) =>
+        tx
+          .insert(tleHistoryTable)
+          .values(chunk)
+          .onConflictDoNothing({
+            target: [tleHistoryTable.noradId, tleHistoryTable.contentHash],
+          })
+          .returning({ id: tleHistoryTable.id }),
+      );
+      return inserted.length;
+    } catch (batchErr) {
+      logger.warn({ batchErr }, "tle_history batch transaction failed; isolating rows");
+      let insertedCount = 0;
+      for (const item of chunk) {
+        try {
+          const rows = await db
+            .insert(tleHistoryTable)
+            .values(item)
+            .onConflictDoNothing({
+              target: [tleHistoryTable.noradId, tleHistoryTable.contentHash],
+            })
+            .returning({ id: tleHistoryTable.id });
+          insertedCount += rows.length;
+        } catch (rowErr) {
+          logger.error({ rowErr, noradId: item.noradId }, "Failed to append tle_history row");
+        }
+      }
+      return insertedCount;
+    }
+  },
+
+  async recordCongestionShellSnapshots(rows) {
+    if (rows.length === 0) return 0;
+    const inserted = await db.transaction(async (tx) =>
+      tx
+        .insert(congestionShellSnapshotsTable)
+        .values(rows)
+        .onConflictDoNothing({
+          target: [
+            congestionShellSnapshotsTable.snapshotTime,
+            congestionShellSnapshotsTable.shellLabel,
+            congestionShellSnapshotsTable.orbitalRegime,
+            congestionShellSnapshotsTable.methodologyVersion,
+          ],
+        })
+        .returning({ id: congestionShellSnapshotsTable.id }),
+    );
+    return inserted.length;
+  },
+
+  async detectAndRecordAnomalies(noradIds, detectedAt) {
+    if (noradIds.length === 0) return 0;
+    let totalRecorded = 0;
+    const CHUNK = 200;
+
+    for (let i = 0; i < noradIds.length; i += CHUNK) {
+      const subset = noradIds.slice(i, i + CHUNK);
+      const historyRows = await db
+        .select({
+          id: tleHistoryTable.id,
+          noradId: tleHistoryTable.noradId,
+          epoch: tleHistoryTable.epoch,
+          semiMajorAxisKm: tleHistoryTable.semiMajorAxisKm,
+          eccentricity: tleHistoryTable.eccentricity,
+          inclination: tleHistoryTable.inclination,
+          bstar: tleHistoryTable.bstar,
+        })
+        .from(tleHistoryTable)
+        .where(inArray(tleHistoryTable.noradId, subset))
+        .orderBy(desc(tleHistoryTable.epoch), desc(tleHistoryTable.id));
+
+      const grouped = new Map<number, typeof historyRows>();
+      for (const row of historyRows) {
+        const list = grouped.get(row.noradId) ?? [];
+        if (list.length < 2) {
+          list.push(row);
+          grouped.set(row.noradId, list);
+        }
+      }
+
+      const candidates: DetectedAnomalyCandidate[] = [];
+      for (const list of grouped.values()) {
+        if (list.length < 2) continue;
+        // list[0] is latest epoch; list[1] is previous epoch
+        candidates.push(...detectDeterministicTleAnomalies(list[1], list[0], detectedAt));
+      }
+
+      if (candidates.length > 0) {
+        const inserted = await db.transaction(async (tx) =>
+          tx
+            .insert(anomalyEventsTable)
+            .values(candidates)
+            .onConflictDoNothing({
+              target: [
+                anomalyEventsTable.noradId,
+                anomalyEventsTable.baselineTleHistoryId,
+                anomalyEventsTable.comparisonTleHistoryId,
+                anomalyEventsTable.anomalyType,
+              ],
+            })
+            .returning({ id: anomalyEventsTable.id }),
+        );
+        totalRecorded += inserted.length;
+      }
+    }
+
+    return totalRecorded;
+  },
+
   async runPostIngestionAnalysis() {
+    // Legacy current-state tables only; Phase 2 forbids persisting risk-engine.ts
+    // Math.random()/heuristic outputs into append-only risk_assessments.
     await computeAllRiskScores();
     await detectCollisionEvents();
+    logger.info(
+      "Skipped historical risk_assessments persistence because risk-engine.ts uses unvalidated heuristics",
+    );
   },
 
   async logRefreshOutcome(entry) {
@@ -321,4 +524,22 @@ export async function performDataRefresh(triggeredBy = "scheduler"): Promise<Ref
   } finally {
     isRefreshing = false;
   }
+}
+
+export async function hydrateSchedulerStateFromDb(): Promise<Date | null> {
+  try {
+    const latest = await db
+      .select({ completedAt: dataRefreshesTable.completedAt })
+      .from(dataRefreshesTable)
+      .where(inArray(dataRefreshesTable.status, ["success", "partial"]))
+      .orderBy(desc(dataRefreshesTable.completedAt))
+      .limit(1);
+    if (latest[0]?.completedAt) {
+      lastRefreshAt = new Date(latest[0].completedAt);
+      return lastRefreshAt;
+    }
+  } catch (err) {
+    logger.warn({ err }, "Could not hydrate scheduler state from PostgreSQL");
+  }
+  return null;
 }

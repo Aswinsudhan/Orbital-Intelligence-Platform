@@ -1,7 +1,19 @@
 import { Router } from "express";
-import { db, satellitesTable, debrisTable, riskScoresTable, collisionEventsTable, congestionHistoryTable } from "@workspace/db";
-import { eq, sql, desc, asc } from "drizzle-orm";
+import {
+  db,
+  satellitesTable,
+  debrisTable,
+  riskScoresTable,
+  collisionEventsTable,
+  congestionHistoryTable,
+  congestionShellSnapshotsTable,
+  tleHistoryTable,
+  riskAssessmentsTable,
+  anomalyEventsTable,
+} from "@workspace/db";
+import { eq, sql, desc, asc, gte } from "drizzle-orm";
 import { GetOrbitalForecastQueryParams } from "@workspace/api-zod";
+import { buildHistoricalAnalyticsPayload } from "../lib/historical-analytics";
 
 const router = Router();
 
@@ -177,6 +189,138 @@ router.get("/orbit-distribution", async (req, res) => {
     res.json(result);
   } catch (err) {
     req.log.error({ err }, "Failed to get orbit distribution");
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+router.get("/historical", async (req, res) => {
+  try {
+    const now = new Date();
+    const since24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const since7d = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+
+    const [
+      snapshotRows,
+      tleTotals,
+      tle24h,
+      tle7d,
+      riskValidatedCount,
+      riskUnvalidatedCount,
+      validatedRiskSeries,
+      anomalyTotals,
+      anomalySeverityRows,
+      anomalyTypeRows,
+    ] = await Promise.all([
+      db
+        .select()
+        .from(congestionShellSnapshotsTable)
+        .orderBy(
+          desc(congestionShellSnapshotsTable.snapshotTime),
+          asc(congestionShellSnapshotsTable.altitudeMinKm),
+        )
+        .limit(500),
+      db
+        .select({
+          totalRecords: sql<number>`count(*)::int`,
+          distinctObjects: sql<number>`count(distinct ${tleHistoryTable.noradId})::int`,
+        })
+        .from(tleHistoryTable),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(tleHistoryTable)
+        .where(gte(tleHistoryTable.ingestedAt, since24h)),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(tleHistoryTable)
+        .where(gte(tleHistoryTable.ingestedAt, since7d)),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(riskAssessmentsTable)
+        .where(eq(riskAssessmentsTable.isValidated, true)),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(riskAssessmentsTable)
+        .where(eq(riskAssessmentsTable.isValidated, false)),
+      db
+        .select({
+          assessmentDate: sql<string>`to_char(date_trunc('day', ${riskAssessmentsTable.assessmentTime} AT TIME ZONE 'UTC'), 'YYYY-MM-DD')`,
+          assessmentCount: sql<number>`count(*)::int`,
+          averageRiskScore: sql<number | null>`avg(${riskAssessmentsTable.riskScore})::float`,
+        })
+        .from(riskAssessmentsTable)
+        .where(eq(riskAssessmentsTable.isValidated, true))
+        .groupBy(sql`date_trunc('day', ${riskAssessmentsTable.assessmentTime} AT TIME ZONE 'UTC')`)
+        .orderBy(asc(sql`date_trunc('day', ${riskAssessmentsTable.assessmentTime} AT TIME ZONE 'UTC')`))
+        .limit(60),
+      db
+        .select({
+          totalEvents: sql<number>`count(*)::int`,
+          suspectedEvents: sql<number>`count(*) filter (where ${anomalyEventsTable.verificationStatus} = 'suspected')::int`,
+          confirmedEvents: sql<number>`count(*) filter (where ${anomalyEventsTable.verificationStatus} = 'confirmed')::int`,
+        })
+        .from(anomalyEventsTable),
+      db
+        .select({
+          severity: anomalyEventsTable.severity,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(anomalyEventsTable)
+        .groupBy(anomalyEventsTable.severity),
+      db
+        .select({
+          anomalyType: anomalyEventsTable.anomalyType,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(anomalyEventsTable)
+        .groupBy(anomalyEventsTable.anomalyType),
+    ]);
+
+    const bySeverity: Record<string, number> = {};
+    for (const row of anomalySeverityRows) {
+      bySeverity[row.severity] = row.count;
+    }
+    const byType: Record<string, number> = {};
+    for (const row of anomalyTypeRows) {
+      byType[row.anomalyType] = row.count;
+    }
+
+    const totalTleRecords = tleTotals[0]?.totalRecords ?? 0;
+    const latestRiskAvg =
+      validatedRiskSeries.length > 0
+        ? validatedRiskSeries[validatedRiskSeries.length - 1].averageRiskScore
+        : null;
+
+    const payload = buildHistoricalAnalyticsPayload({
+      snapshots: snapshotRows,
+      tleUpdateStats:
+        totalTleRecords > 0
+          ? {
+              totalRecords: totalTleRecords,
+              distinctObjects: tleTotals[0]?.distinctObjects ?? 0,
+              updatesLast24h: tle24h[0]?.count ?? 0,
+              updatesLast7d: tle7d[0]?.count ?? 0,
+            }
+          : null,
+      validatedRiskTrend: {
+        validatedCount: riskValidatedCount[0]?.count ?? 0,
+        unvalidatedCount: riskUnvalidatedCount[0]?.count ?? 0,
+        trendAvailable: validatedRiskSeries.length >= 2,
+        latestAverageScore:
+          latestRiskAvg !== null ? Math.round(latestRiskAvg * 100) / 100 : null,
+        series: validatedRiskSeries,
+      },
+      anomalyFrequency: {
+        totalEvents: anomalyTotals[0]?.totalEvents ?? 0,
+        suspectedEvents: anomalyTotals[0]?.suspectedEvents ?? 0,
+        confirmedEvents: anomalyTotals[0]?.confirmedEvents ?? 0,
+        bySeverity,
+        byType,
+      },
+    });
+
+    res.json(payload);
+  } catch (err) {
+    req.log.error({ err }, "Failed to get historical analytics");
     res.status(500).json({ error: "Internal server error" });
   }
 });

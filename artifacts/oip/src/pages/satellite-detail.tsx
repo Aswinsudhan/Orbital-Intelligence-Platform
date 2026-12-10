@@ -1,10 +1,51 @@
 import { useParams, Link } from "wouter";
+import { useQuery } from "@tanstack/react-query";
 import { useGetSatellite, getGetSatelliteQueryKey } from "@workspace/api-client-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ChevronLeft, AlertTriangle, ShieldCheck, AlertOctagon, Info } from "lucide-react";
 import { Button } from "@/components/ui/button";
+
+interface TleHistoryItem {
+  id: number;
+  epoch: string;
+  sourceGroup: string;
+  semiMajorAxisKm: number;
+  eccentricity: number;
+  inclination: number;
+  bstar: number;
+  validationStatus: string;
+}
+
+interface TleHistoryResponse {
+  total: number;
+  insufficientData: boolean;
+  message?: string;
+  records: TleHistoryItem[];
+}
+
+interface AnomalyHistoryResponse {
+  total: number;
+  insufficientData: boolean;
+  message?: string;
+  records: Array<{
+    id: number;
+    detectedAt: string;
+    anomalyType: string;
+    severity: string;
+    verificationStatus: string;
+    explanation: string;
+  }>;
+}
+
+function getApiBase(): string {
+  const raw =
+    (import.meta.env.VITE_API_URL as string | undefined) ||
+    (import.meta.env.VITE_API_BASE_URL as string | undefined) ||
+    "";
+  return raw.replace(/\/+$/, "");
+}
 
 export default function SatelliteDetail() {
   const { id } = useParams();
@@ -14,6 +55,36 @@ export default function SatelliteDetail() {
     query: {
       enabled: !!satId,
       queryKey: getGetSatelliteQueryKey(satId),
+    },
+  });
+
+  const noradId = sat?.noradId;
+
+  const {
+    data: tleHistory,
+    isLoading: isLoadingTleHistory,
+    isError: isTleHistoryError,
+  } = useQuery<TleHistoryResponse>({
+    queryKey: ["tle-history", noradId],
+    enabled: !!noradId,
+    queryFn: async () => {
+      const res = await fetch(`${getApiBase()}/api/history/tle/${noradId}?limit=10`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    },
+  });
+
+  const {
+    data: anomalyHistory,
+    isLoading: isLoadingAnomalies,
+    isError: isAnomaliesError,
+  } = useQuery<AnomalyHistoryResponse>({
+    queryKey: ["anomaly-history", noradId],
+    enabled: !!noradId,
+    queryFn: async () => {
+      const res = await fetch(`${getApiBase()}/api/history/anomalies?noradId=${noradId}&limit=10`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
     },
   });
 
@@ -222,6 +293,91 @@ export default function SatelliteDetail() {
             </CardContent>
           </Card>
         </div>
+      </div>
+
+      {/* Phase 2: Historical TLE Element Ledger & Suspected Anomaly Timeline */}
+      <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
+        <Card className="border-border">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm sm:text-base font-semibold">TLE Element History</CardTitle>
+            <CardDescription className="text-xs">
+              Append-only validated orbital element epochs for NORAD #{sat.noradId}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {isLoadingTleHistory ? (
+              <Skeleton className="h-32 w-full" />
+            ) : isTleHistoryError ? (
+              <p className="text-xs text-muted-foreground font-mono">Unable to load TLE history.</p>
+            ) : !tleHistory || tleHistory.records.length === 0 ? (
+              <p className="text-xs text-muted-foreground font-mono py-4 text-center">
+                {tleHistory?.message ?? "Historical data is still accumulating."}
+              </p>
+            ) : (
+              <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                {tleHistory.records.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="p-2 rounded border border-border bg-muted/20 text-[11px] font-mono flex items-center justify-between gap-2 flex-wrap"
+                  >
+                    <span>{new Date(entry.epoch).toISOString().replace(".000Z", "Z")}</span>
+                    <span className="text-muted-foreground">
+                      a={entry.semiMajorAxisKm.toFixed(1)}km · i={entry.inclination.toFixed(2)}° · e=
+                      {entry.eccentricity.toFixed(5)}
+                    </span>
+                    <Badge variant="outline" className="text-[10px]">
+                      {entry.sourceGroup}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="border-border">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm sm:text-base font-semibold">
+              Suspected Anomaly Timeline
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Deterministic orbital element deltas (unconfirmed until operator verification)
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {isLoadingAnomalies ? (
+              <Skeleton className="h-32 w-full" />
+            ) : isAnomaliesError ? (
+              <p className="text-xs text-muted-foreground font-mono">Unable to load anomaly events.</p>
+            ) : !anomalyHistory || anomalyHistory.records.length === 0 ? (
+              <p className="text-xs text-muted-foreground font-mono py-4 text-center">
+                No suspected orbital anomalies recorded for this object.
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                {anomalyHistory.records.map((evt) => (
+                  <div
+                    key={evt.id}
+                    className="p-2.5 rounded border border-border bg-muted/20 text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                      <span className="font-semibold">{evt.anomalyType}</span>
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant="outline" className="text-[10px] uppercase">
+                          {evt.verificationStatus}
+                        </Badge>
+                        <Badge variant="outline" className="text-[10px] uppercase">
+                          {evt.severity}
+                        </Badge>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">{evt.explanation}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
       </div>
     </div>
   );
