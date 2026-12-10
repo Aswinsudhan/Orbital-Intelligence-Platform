@@ -9,7 +9,7 @@ import {
   congestionShellSnapshotsTable,
   anomalyEventsTable,
 } from "@workspace/db";
-import { desc, inArray } from "drizzle-orm";
+import { desc, inArray, sql } from "drizzle-orm";
 import { fetchAllCatalogs, type FeedConnectionState, type FeedStatusReport } from "./celestrak";
 import { detectDeterministicTleAnomalies, type DetectedAnomalyCandidate } from "./historical-service";
 import { computeAllRiskScores, detectCollisionEvents } from "./risk-engine";
@@ -85,176 +85,238 @@ export function setNextRefresh(date: Date) {
   nextRefreshAt = date;
 }
 
+const SAFE_MULTIROW_UPSERT_SIZE = 400;
+
+/**
+ * Deduplicates incoming items by `noradId` (preserving the latest entry) and splits
+ * them into safe sub-chunks so single multi-row INSERT ... ON CONFLICT DO UPDATE
+ * statements neither hit PostgreSQL error 21000 nor exceed the 65,535 bind-param limit.
+ */
+function dedupeAndSubchunkByNoradId<T extends { noradId: number }>(
+  items: readonly T[],
+  maxRows: number = SAFE_MULTIROW_UPSERT_SIZE,
+): { deduplicated: T[]; subchunks: T[][] } {
+  const byNorad = new Map<number, T>();
+  for (const item of items) {
+    byNorad.set(item.noradId, item);
+  }
+  const deduplicated = Array.from(byNorad.values());
+  const subchunks: T[][] = [];
+  for (let i = 0; i < deduplicated.length; i += maxRows) {
+    subchunks.push(deduplicated.slice(i, i + maxRows));
+  }
+  return { deduplicated, subchunks };
+}
+
+export interface CatalogObjectCounts {
+  satelliteCount: number;
+  debrisCount: number;
+  rocketBodyCount: number;
+  unknownCount: number;
+  totalCatalogObjects: number;
+}
+
+/**
+ * Authoritative 4-class catalog count across satellites (PAYLOAD) and non-overlapping debris rows.
+ * Invariant: totalCatalogObjects = satelliteCount + debrisCount + rocketBodyCount + unknownCount.
+ */
+export async function getCatalogObjectCounts(): Promise<CatalogObjectCounts> {
+  const [satRows, nonPayloadRows] = await Promise.all([
+    db.select({ count: sql<number>`count(*)::int` }).from(satellitesTable),
+    db
+      .select({
+        objectType: debrisTable.objectType,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(debrisTable)
+      .where(
+        sql`NOT EXISTS (SELECT 1 FROM ${satellitesTable} s WHERE s.norad_id = ${debrisTable.noradId})`,
+      )
+      .groupBy(debrisTable.objectType),
+  ]);
+
+  const satelliteCount = satRows[0]?.count ?? 0;
+  let debrisCount = 0;
+  let rocketBodyCount = 0;
+  let unknownCount = 0;
+
+  for (const row of nonPayloadRows) {
+    const cls = (row.objectType || "").trim().toUpperCase();
+    if (cls === "DEBRIS") debrisCount += row.count;
+    else if (cls === "ROCKET BODY") rocketBodyCount += row.count;
+    else if (cls === "UNKNOWN") unknownCount += row.count;
+    else if (cls !== "PAYLOAD") unknownCount += row.count;
+  }
+
+  return {
+    satelliteCount,
+    debrisCount,
+    rocketBodyCount,
+    unknownCount,
+    totalCatalogObjects: satelliteCount + debrisCount + rocketBodyCount + unknownCount,
+  };
+}
+
 export const drizzleStorageAdapter: RefreshStorageAdapter = {
   async upsertSatelliteBatch(chunk) {
+    if (chunk.length === 0) return 0;
+    const { subchunks } = dedupeAndSubchunkByNoradId(chunk);
     let written = 0;
-    try {
-      await db.transaction(async (tx) => {
-        await Promise.all(
-          chunk.map((sat) =>
-            tx
-              .insert(satellitesTable)
-              .values({
-                noradId: sat.noradId,
-                name: sat.name,
-                orbitType: sat.orbitType,
-                altitude: sat.altitude,
-                inclination: sat.inclination,
-                velocity: sat.velocity,
-                eccentricity: sat.eccentricity,
-                raan: sat.raan,
-                epoch: sat.epoch,
-                tle1: sat.tle1,
-                tle2: sat.tle2,
-                lastUpdated: new Date(),
-              })
-              .onConflictDoUpdate({
-                target: satellitesTable.noradId,
-                set: {
-                  name: sat.name,
-                  orbitType: sat.orbitType,
-                  altitude: sat.altitude,
-                  inclination: sat.inclination,
-                  velocity: sat.velocity,
-                  eccentricity: sat.eccentricity,
-                  raan: sat.raan,
-                  epoch: sat.epoch,
-                  tle1: sat.tle1,
-                  tle2: sat.tle2,
-                  lastUpdated: new Date(),
-                },
-              }),
-          ),
-        );
-      });
-      written = chunk.length;
-    } catch (batchErr) {
-      logger.warn({ batchErr }, "Satellite batch transaction failed; isolating individual records");
-      for (const sat of chunk) {
-        try {
-          await db
+
+    for (const subchunk of subchunks) {
+      const now = new Date();
+      const values = subchunk.map((sat) => ({
+        noradId: sat.noradId,
+        name: sat.name,
+        orbitType: sat.orbitType,
+        altitude: sat.altitude,
+        inclination: sat.inclination,
+        velocity: sat.velocity,
+        eccentricity: sat.eccentricity,
+        raan: sat.raan,
+        epoch: sat.epoch,
+        tle1: sat.tle1,
+        tle2: sat.tle2,
+        lastUpdated: now,
+      }));
+
+      try {
+        await db.transaction(async (tx) => {
+          await tx
             .insert(satellitesTable)
-            .values({
-              noradId: sat.noradId,
-              name: sat.name,
-              orbitType: sat.orbitType,
-              altitude: sat.altitude,
-              inclination: sat.inclination,
-              velocity: sat.velocity,
-              eccentricity: sat.eccentricity,
-              raan: sat.raan,
-              epoch: sat.epoch,
-              tle1: sat.tle1,
-              tle2: sat.tle2,
-              lastUpdated: new Date(),
-            })
+            .values(values)
             .onConflictDoUpdate({
               target: satellitesTable.noradId,
               set: {
-                name: sat.name,
-                orbitType: sat.orbitType,
-                altitude: sat.altitude,
-                inclination: sat.inclination,
-                velocity: sat.velocity,
-                eccentricity: sat.eccentricity,
-                raan: sat.raan,
-                epoch: sat.epoch,
-                tle1: sat.tle1,
-                tle2: sat.tle2,
-                lastUpdated: new Date(),
+                name: sql`excluded.name`,
+                orbitType: sql`excluded.orbit_type`,
+                altitude: sql`excluded.altitude`,
+                inclination: sql`excluded.inclination`,
+                velocity: sql`excluded.velocity`,
+                eccentricity: sql`excluded.eccentricity`,
+                raan: sql`excluded.raan`,
+                epoch: sql`excluded.epoch`,
+                tle1: sql`excluded.tle1`,
+                tle2: sql`excluded.tle2`,
+                lastUpdated: sql`excluded.last_updated`,
               },
             });
-          written++;
-        } catch (rowErr) {
-          logger.error({ rowErr, noradId: sat.noradId }, "Failed to upsert individual satellite record");
+        });
+        written += values.length;
+      } catch (batchErr) {
+        logger.warn({ batchErr }, "Satellite batch transaction failed; isolating individual records");
+        for (const row of values) {
+          try {
+            await db
+              .insert(satellitesTable)
+              .values(row)
+              .onConflictDoUpdate({
+                target: satellitesTable.noradId,
+                set: {
+                  name: row.name,
+                  orbitType: row.orbitType,
+                  altitude: row.altitude,
+                  inclination: row.inclination,
+                  velocity: row.velocity,
+                  eccentricity: row.eccentricity,
+                  raan: row.raan,
+                  epoch: row.epoch,
+                  tle1: row.tle1,
+                  tle2: row.tle2,
+                  lastUpdated: row.lastUpdated,
+                },
+              });
+            written++;
+          } catch (rowErr) {
+            logger.error({ rowErr, noradId: row.noradId }, "Failed to upsert individual satellite record");
+          }
         }
       }
     }
+
     return written;
   },
 
   async upsertDebrisBatch(chunk) {
+    if (chunk.length === 0) return { debris: 0, rocketBodies: 0, unknown: 0 };
+    const { subchunks } = dedupeAndSubchunkByNoradId(chunk);
     let debris = 0;
     let rocketBodies = 0;
-    try {
-      await db.transaction(async (tx) => {
-        await Promise.all(
-          chunk.map((d) =>
-            tx
-              .insert(debrisTable)
-              .values({
-                noradId: d.noradId,
-                name: d.name,
-                objectType: d.objectType,
-                altitude: d.altitude,
-                inclination: d.inclination,
-                eccentricity: d.eccentricity,
-                epoch: d.epoch,
-                tle1: d.tle1,
-                tle2: d.tle2,
-                lastUpdated: new Date(),
-              })
-              .onConflictDoUpdate({
-                target: debrisTable.noradId,
-                set: {
-                  name: d.name,
-                  objectType: d.objectType,
-                  altitude: d.altitude,
-                  inclination: d.inclination,
-                  eccentricity: d.eccentricity,
-                  epoch: d.epoch,
-                  tle1: d.tle1,
-                  tle2: d.tle2,
-                  lastUpdated: new Date(),
-                },
-              }),
-          ),
-        );
-      });
-      for (const d of chunk) {
-        if (d.objectType === "DEBRIS") debris++;
-        else if (d.objectType === "ROCKET BODY") rocketBodies++;
-      }
-    } catch (batchErr) {
-      logger.warn({ batchErr }, "Debris batch transaction failed; isolating individual records");
-      for (const d of chunk) {
-        try {
-          await db
+    let unknown = 0;
+
+    const tallyClass = (objectType: string) => {
+      const upper = (objectType || "").trim().toUpperCase();
+      if (upper === "DEBRIS") debris++;
+      else if (upper === "ROCKET BODY") rocketBodies++;
+      else unknown++;
+    };
+
+    for (const subchunk of subchunks) {
+      const now = new Date();
+      const values = subchunk.map((d) => ({
+        noradId: d.noradId,
+        name: d.name,
+        objectType: d.objectType,
+        altitude: d.altitude,
+        inclination: d.inclination,
+        eccentricity: d.eccentricity,
+        epoch: d.epoch,
+        tle1: d.tle1,
+        tle2: d.tle2,
+        lastUpdated: now,
+      }));
+
+      try {
+        await db.transaction(async (tx) => {
+          await tx
             .insert(debrisTable)
-            .values({
-              noradId: d.noradId,
-              name: d.name,
-              objectType: d.objectType,
-              altitude: d.altitude,
-              inclination: d.inclination,
-              eccentricity: d.eccentricity,
-              epoch: d.epoch,
-              tle1: d.tle1,
-              tle2: d.tle2,
-              lastUpdated: new Date(),
-            })
+            .values(values)
             .onConflictDoUpdate({
               target: debrisTable.noradId,
               set: {
-                name: d.name,
-                objectType: d.objectType,
-                altitude: d.altitude,
-                inclination: d.inclination,
-                eccentricity: d.eccentricity,
-                epoch: d.epoch,
-                tle1: d.tle1,
-                tle2: d.tle2,
-                lastUpdated: new Date(),
+                name: sql`excluded.name`,
+                objectType: sql`excluded.object_type`,
+                altitude: sql`excluded.altitude`,
+                inclination: sql`excluded.inclination`,
+                eccentricity: sql`excluded.eccentricity`,
+                epoch: sql`excluded.epoch`,
+                tle1: sql`excluded.tle1`,
+                tle2: sql`excluded.tle2`,
+                lastUpdated: sql`excluded.last_updated`,
               },
             });
-          if (d.objectType === "DEBRIS") debris++;
-          else if (d.objectType === "ROCKET BODY") rocketBodies++;
-        } catch (rowErr) {
-          logger.error({ rowErr, noradId: d.noradId }, "Failed to upsert individual debris record");
+        });
+        for (const row of values) tallyClass(row.objectType);
+      } catch (batchErr) {
+        logger.warn({ batchErr }, "Debris batch transaction failed; isolating individual records");
+        for (const row of values) {
+          try {
+            await db
+              .insert(debrisTable)
+              .values(row)
+              .onConflictDoUpdate({
+                target: debrisTable.noradId,
+                set: {
+                  name: row.name,
+                  objectType: row.objectType,
+                  altitude: row.altitude,
+                  inclination: row.inclination,
+                  eccentricity: row.eccentricity,
+                  epoch: row.epoch,
+                  tle1: row.tle1,
+                  tle2: row.tle2,
+                  lastUpdated: row.lastUpdated,
+                },
+              });
+            tallyClass(row.objectType);
+          } catch (rowErr) {
+            logger.error({ rowErr, noradId: row.noradId }, "Failed to upsert individual debris record");
+          }
         }
       }
     }
-    return { debris, rocketBodies };
+
+    return { debris, rocketBodies, unknown };
   },
 
   async recordCongestionSnapshot(counts) {
@@ -266,75 +328,68 @@ export const drizzleStorageAdapter: RefreshStorageAdapter = {
 
   async upsertSpaceObjectsBatch(chunk) {
     if (chunk.length === 0) return 0;
+    const { subchunks } = dedupeAndSubchunkByNoradId(chunk);
     let written = 0;
-    try {
-      await db.transaction(async (tx) => {
-        await Promise.all(
-          chunk.map((obj) =>
-            tx
-              .insert(spaceObjectsTable)
-              .values({
-                noradId: obj.noradId,
-                alpha5Id: obj.alpha5Id,
-                objectId: obj.objectId,
-                name: obj.name,
-                objectClass: obj.objectClass,
-                orbitRegime: obj.orbitRegime,
-                firstSeenAt: obj.seenAt,
-                lastSeenAt: obj.seenAt,
-                updatedAt: obj.seenAt,
-              })
-              .onConflictDoUpdate({
-                target: spaceObjectsTable.noradId,
-                set: {
-                  alpha5Id: obj.alpha5Id,
-                  objectId: obj.objectId,
-                  name: obj.name,
-                  objectClass: obj.objectClass,
-                  orbitRegime: obj.orbitRegime,
-                  lastSeenAt: obj.seenAt,
-                  updatedAt: obj.seenAt,
-                },
-              }),
-          ),
-        );
-      });
-      written = chunk.length;
-    } catch (batchErr) {
-      logger.warn({ batchErr }, "space_objects batch transaction failed; isolating rows");
-      for (const obj of chunk) {
-        try {
-          await db
+
+    for (const subchunk of subchunks) {
+      const values = subchunk.map((obj) => ({
+        noradId: obj.noradId,
+        alpha5Id: obj.alpha5Id,
+        objectId: obj.objectId,
+        name: obj.name,
+        objectClass: obj.objectClass,
+        orbitRegime: obj.orbitRegime,
+        firstSeenAt: obj.seenAt,
+        lastSeenAt: obj.seenAt,
+        updatedAt: obj.seenAt,
+      }));
+
+      try {
+        await db.transaction(async (tx) => {
+          await tx
             .insert(spaceObjectsTable)
-            .values({
-              noradId: obj.noradId,
-              alpha5Id: obj.alpha5Id,
-              objectId: obj.objectId,
-              name: obj.name,
-              objectClass: obj.objectClass,
-              orbitRegime: obj.orbitRegime,
-              firstSeenAt: obj.seenAt,
-              lastSeenAt: obj.seenAt,
-              updatedAt: obj.seenAt,
-            })
+            .values(values)
             .onConflictDoUpdate({
               target: spaceObjectsTable.noradId,
               set: {
-                alpha5Id: obj.alpha5Id,
-                objectId: obj.objectId,
-                name: obj.name,
-                objectClass: obj.objectClass,
-                orbitRegime: obj.orbitRegime,
-                lastSeenAt: obj.seenAt,
-                updatedAt: obj.seenAt,
+                alpha5Id: sql`excluded.alpha5_id`,
+                objectId: sql`excluded.object_id`,
+                name: sql`excluded.name`,
+                objectClass: sql`excluded.object_class`,
+                orbitRegime: sql`excluded.orbit_regime`,
+                lastSeenAt: sql`excluded.last_seen_at`,
+                updatedAt: sql`excluded.updated_at`,
               },
             });
-          written++;
-        } catch (rowErr) {
-          logger.error({ rowErr, noradId: obj.noradId }, "Failed to upsert space_objects row");
+        });
+        written += values.length;
+      } catch (batchErr) {
+        logger.warn({ batchErr }, "space_objects batch transaction failed; isolating rows");
+        for (const row of values) {
+          try {
+            await db
+              .insert(spaceObjectsTable)
+              .values(row)
+              .onConflictDoUpdate({
+                target: spaceObjectsTable.noradId,
+                set: {
+                  alpha5Id: row.alpha5Id,
+                  objectId: row.objectId,
+                  name: row.name,
+                  objectClass: row.objectClass,
+                  orbitRegime: row.orbitRegime,
+                  lastSeenAt: row.lastSeenAt,
+                  updatedAt: row.updatedAt,
+                },
+              });
+            written++;
+          } catch (rowErr) {
+            logger.error({ rowErr, noradId: row.noradId }, "Failed to upsert space_objects row");
+          }
         }
       }
     }
+
     return written;
   },
 

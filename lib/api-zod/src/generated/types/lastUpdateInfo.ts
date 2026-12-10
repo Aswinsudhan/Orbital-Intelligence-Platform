@@ -12,6 +12,8 @@ export interface LastUpdateInfo {
   satelliteCount: number;
   debrisCount: number;
   rocketBodyCount: number;
+  unknownCount?: number;
+  totalCatalogObjects?: number;
   /** @nullable */
   nextRefresh?: string | null;
 }

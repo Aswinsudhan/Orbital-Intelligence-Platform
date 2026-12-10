@@ -109,7 +109,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [debris, rocket_body, all]
+            enum: [debris, rocket_body, unknown, all]
         - name: search
           in: query
           schema:
@@ -440,6 +440,10 @@ components:
           type: integer
         totalRocketBodies:
           type: integer
+        totalUnknown:
+          type: integer
+        totalCatalogObjects:
+          type: integer
         highRiskObjects:
           type: integer
         criticalRiskObjects:
@@ -638,6 +642,10 @@ components:
         debrisCount:
           type: integer
         rocketBodyCount:
+          type: integer
+        unknownCount:
+          type: integer
+        totalCatalogObjects:
           type: integer
         nextRefresh:
           type: ["string", "null"]

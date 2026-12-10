@@ -11,6 +11,8 @@ export interface AnalyticsOverview {
   totalSatellites: number;
   totalDebris: number;
   totalRocketBodies: number;
+  totalUnknown?: number;
+  totalCatalogObjects?: number;
   highRiskObjects: number;
   criticalRiskObjects?: number;
   /** @nullable */

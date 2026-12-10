@@ -1,7 +1,8 @@
 import { Router } from "express";
-import { db, satellitesTable, debrisTable, dataRefreshesTable } from "@workspace/db";
-import { eq, sql, desc, inArray } from "drizzle-orm";
+import { db, dataRefreshesTable } from "@workspace/db";
+import { desc, inArray } from "drizzle-orm";
 import {
+  getCatalogObjectCounts,
   performDataRefresh,
   getRefreshState,
   getTruthfulFeedStatuses,
@@ -14,10 +15,8 @@ const router = Router();
 
 router.get("/last-update", async (req, res) => {
   try {
-    const [satCount, debrisCount, rocketCount, lastRefresh] = await Promise.all([
-      db.select({ count: sql<number>`count(*)::int` }).from(satellitesTable),
-      db.select({ count: sql<number>`count(*)::int` }).from(debrisTable).where(eq(debrisTable.objectType, "DEBRIS")),
-      db.select({ count: sql<number>`count(*)::int` }).from(debrisTable).where(eq(debrisTable.objectType, "ROCKET BODY")),
+    const [counts, lastRefresh] = await Promise.all([
+      getCatalogObjectCounts(),
       db
         .select()
         .from(dataRefreshesTable)
@@ -30,9 +29,11 @@ router.get("/last-update", async (req, res) => {
 
     res.json({
       lastRefresh: lastRefresh[0]?.completedAt?.toISOString() ?? null,
-      satelliteCount: satCount[0]?.count ?? 0,
-      debrisCount: debrisCount[0]?.count ?? 0,
-      rocketBodyCount: rocketCount[0]?.count ?? 0,
+      satelliteCount: counts.satelliteCount,
+      debrisCount: counts.debrisCount,
+      rocketBodyCount: counts.rocketBodyCount,
+      unknownCount: counts.unknownCount,
+      totalCatalogObjects: counts.totalCatalogObjects,
       nextRefresh: state.nextRefreshAt?.toISOString() ?? null,
     });
   } catch (err) {

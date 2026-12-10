@@ -66,6 +66,7 @@ export default function Debris() {
               <SelectItem value="all">All Classes</SelectItem>
               <SelectItem value="debris">Debris Only</SelectItem>
               <SelectItem value="rocket_body">Rocket Bodies Only</SelectItem>
+              <SelectItem value="unknown">Unknown Class Only</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -106,7 +107,9 @@ export default function Debris() {
                   className={`font-mono text-[10px] shrink-0 ${
                     obj.objectType === "DEBRIS"
                       ? "border-amber-500/30 text-amber-400 bg-amber-500/10"
-                      : "border-border text-muted-foreground bg-muted/40"
+                      : obj.objectType === "UNKNOWN"
+                        ? "border-violet-500/30 text-violet-400 bg-violet-500/10"
+                        : "border-border text-muted-foreground bg-muted/40"
                   }`}
                 >
                   {obj.objectType}
@@ -177,7 +180,9 @@ export default function Debris() {
                         className={`font-mono text-[10px] ${
                           obj.objectType === "DEBRIS"
                             ? "border-amber-500/30 text-amber-400 bg-amber-500/10"
-                            : "border-border text-muted-foreground"
+                            : obj.objectType === "UNKNOWN"
+                              ? "border-violet-500/30 text-violet-400 bg-violet-500/10"
+                              : "border-border text-muted-foreground"
                         }`}
                       >
                         {obj.objectType}

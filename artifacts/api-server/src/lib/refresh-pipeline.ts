@@ -26,6 +26,7 @@ export interface RefreshSummary {
   satellitesFetched: number;
   debrisFetched: number;
   rocketBodiesFetched: number;
+  unknownFetched?: number;
   tleHistoryInserted?: number;
   congestionSnapshotsRecorded?: number;
   anomaliesDetected?: number;
@@ -70,7 +71,9 @@ export interface HistoricalTleInput {
 
 export interface RefreshStorageAdapter {
   upsertSatelliteBatch: (chunk: CatalogFetchResult["satellites"]) => Promise<number>;
-  upsertDebrisBatch: (chunk: CatalogFetchResult["debris"]) => Promise<{ debris: number; rocketBodies: number }>;
+  upsertDebrisBatch: (
+    chunk: CatalogFetchResult["debris"],
+  ) => Promise<{ debris: number; rocketBodies: number; unknown?: number }>;
   upsertSpaceObjectsBatch?: (chunk: HistoricalSpaceObjectInput[]) => Promise<number>;
   insertTleHistoryBatch?: (chunk: HistoricalTleInput[]) => Promise<number>;
   recordCongestionShellSnapshots?: (rows: CongestionShellSnapshotRow[]) => Promise<number>;
@@ -344,6 +347,7 @@ export async function executeRefreshPipeline(
       satellitesFetched: 0,
       debrisFetched: 0,
       rocketBodiesFetched: 0,
+      unknownFetched: 0,
       tleHistoryInserted: 0,
       congestionSnapshotsRecorded: 0,
       anomaliesDetected: 0,
@@ -352,7 +356,7 @@ export async function executeRefreshPipeline(
     };
   }
 
-  const BATCH_SIZE = 50;
+  const BATCH_SIZE = 200;
   const { spaceObjects, tleHistory, snapshotObjects } = buildHistoricalRecordsFromCatalog(
     catalog,
     ingestionTime,
@@ -384,15 +388,17 @@ export async function executeRefreshPipeline(
 
   let debrisFetched = 0;
   let rocketBodiesFetched = 0;
+  let unknownFetched = 0;
   for (let i = 0; i < catalog.debris.length; i += BATCH_SIZE) {
     const chunk = catalog.debris.slice(i, i + BATCH_SIZE);
     const counts = await storage.upsertDebrisBatch(chunk);
     debrisFetched += counts.debris;
     rocketBodiesFetched += counts.rocketBodies;
+    unknownFetched += counts.unknown ?? 0;
   }
 
   await storage.recordCongestionSnapshot({
-    totalObjects: satellitesFetched + catalog.debris.length,
+    totalObjects: satellitesFetched + debrisFetched + rocketBodiesFetched + unknownFetched,
     satellites: satellitesFetched,
     debris: debrisFetched,
     rocketBodies: rocketBodiesFetched,
@@ -448,6 +454,7 @@ export async function executeRefreshPipeline(
     satellitesFetched,
     debrisFetched,
     rocketBodiesFetched,
+    unknownFetched,
     tleHistoryInserted,
     congestionSnapshotsRecorded,
     anomaliesDetected,

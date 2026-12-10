@@ -368,17 +368,20 @@ export default function Admin() {
               </CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                 {[
                   { label: "Satellites", value: lastUpdate?.satelliteCount ?? 0 },
                   { label: "Debris", value: lastUpdate?.debrisCount ?? 0 },
                   { label: "Rocket Bodies", value: lastUpdate?.rocketBodyCount ?? 0 },
+                  { label: "Unknown", value: lastUpdate?.unknownCount ?? 0 },
                   {
                     label: "Total Records",
                     value:
+                      lastUpdate?.totalCatalogObjects ??
                       (lastUpdate?.satelliteCount ?? 0) +
-                      (lastUpdate?.debrisCount ?? 0) +
-                      (lastUpdate?.rocketBodyCount ?? 0),
+                        (lastUpdate?.debrisCount ?? 0) +
+                        (lastUpdate?.rocketBodyCount ?? 0) +
+                        (lastUpdate?.unknownCount ?? 0),
                   },
                 ].map(({ label, value }) => (
                   <div key={label} className="bg-muted/30 p-3 rounded border border-border">

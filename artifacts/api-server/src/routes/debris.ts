@@ -1,6 +1,6 @@
 import { Router } from "express";
-import { db, debrisTable } from "@workspace/db";
-import { eq, ilike, and, asc, sql, or } from "drizzle-orm";
+import { db, debrisTable, satellitesTable } from "@workspace/db";
+import { eq, ilike, and, asc, sql, or, type SQL } from "drizzle-orm";
 import { ListDebrisQueryParams } from "@workspace/api-zod";
 
 const router = Router();
@@ -22,15 +22,16 @@ router.get("/", async (req, res) => {
     const limitNum = Math.min(2000, Math.max(1, limitParam));
     const offset = (pageNum - 1) * limitNum;
 
-    const conditions = [];
+    const conditions: SQL[] = [
+      sql`NOT EXISTS (SELECT 1 FROM ${satellitesTable} s WHERE s.norad_id = ${debrisTable.noradId})`,
+    ];
 
     if (search) {
-      conditions.push(
-        or(
-          ilike(debrisTable.name, `%${search}%`),
-          sql`CAST(${debrisTable.noradId} AS TEXT) ILIKE ${`%${search}%`}`
-        )
+      const searchCond = or(
+        ilike(debrisTable.name, `%${search}%`),
+        sql`CAST(${debrisTable.noradId} AS TEXT) ILIKE ${`%${search}%`}`
       );
+      if (searchCond) conditions.push(searchCond);
     }
 
     if (type && type !== "all") {
@@ -38,10 +39,12 @@ router.get("/", async (req, res) => {
         conditions.push(eq(debrisTable.objectType, "DEBRIS"));
       } else if (type === "rocket_body") {
         conditions.push(eq(debrisTable.objectType, "ROCKET BODY"));
+      } else if (type === "unknown") {
+        conditions.push(eq(debrisTable.objectType, "UNKNOWN"));
       }
     }
 
-    const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+    const whereClause = and(...conditions);
 
     const [data, countResult] = await Promise.all([
       db

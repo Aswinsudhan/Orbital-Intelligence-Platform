@@ -668,3 +668,106 @@ test("Historical API routes enforce pagination, bounds, date filtering, Alpha-5 
     server.close();
   }
 });
+
+test("Phase 2.3.1: Refresh pipeline accounts for UNKNOWN objects without omitting or double-counting", async () => {
+  let recordedSnapshot: {
+    totalObjects: number;
+    satellites: number;
+    debris: number;
+    rocketBodies: number;
+  } | null = null;
+
+  const adapter: RefreshStorageAdapter = {
+    async upsertSatelliteBatch(chunk) {
+      return chunk.length;
+    },
+    async upsertDebrisBatch(chunk) {
+      return {
+        debris: chunk.filter((c) => c.objectType === "DEBRIS").length,
+        rocketBodies: chunk.filter((c) => c.objectType === "ROCKET BODY").length,
+        unknown: chunk.filter((c) => c.objectType === "UNKNOWN").length,
+      };
+    },
+    async recordCongestionSnapshot(counts) {
+      recordedSnapshot = counts;
+    },
+    async runPostIngestionAnalysis() {},
+    async logRefreshOutcome() {},
+  };
+
+  const summary = await executeRefreshPipeline(
+    "phase2_3_1_test",
+    async () => ({
+      satellites: [
+        {
+          noradId: 1001,
+          name: "SAT-A",
+          tle1: null,
+          tle2: null,
+          orbitType: "LEO",
+          objectType: "PAYLOAD",
+          altitude: 500,
+          inclination: 53,
+          velocity: 7.6,
+          eccentricity: 0.001,
+          raan: 10,
+          epoch: "2026-12-10T00:00:00.000Z",
+          isStale: false,
+        },
+      ],
+      debris: [
+        {
+          noradId: 2001,
+          name: "DEB-A",
+          tle1: null,
+          tle2: null,
+          orbitType: "LEO",
+          objectType: "DEBRIS",
+          altitude: 550,
+          inclination: 82,
+          eccentricity: 0.002,
+          epoch: "2026-12-10T00:00:00.000Z",
+          isStale: false,
+        },
+        {
+          noradId: 2002,
+          name: "RB-A",
+          tle1: null,
+          tle2: null,
+          orbitType: "LEO",
+          objectType: "ROCKET BODY",
+          altitude: 600,
+          inclination: 82,
+          eccentricity: 0.003,
+          epoch: "2026-12-10T00:00:00.000Z",
+          isStale: false,
+        },
+        {
+          noradId: 2003,
+          name: "UNK-A",
+          tle1: null,
+          tle2: null,
+          orbitType: "LEO",
+          objectType: "UNKNOWN",
+          altitude: 620,
+          inclination: 98,
+          eccentricity: 0.004,
+          epoch: "2026-12-10T00:00:00.000Z",
+          isStale: false,
+        },
+      ],
+      feedReports: [],
+      rejectedRecords: 0,
+    }),
+    adapter,
+    createInitialFeedStore(),
+  );
+
+  assert.equal(summary.satellitesFetched, 1);
+  assert.equal(summary.debrisFetched, 1);
+  assert.equal(summary.rocketBodiesFetched, 1);
+  assert.equal(summary.unknownFetched, 1);
+  const snap = recordedSnapshot as { totalObjects: number } | null;
+  assert.ok(snap);
+  assert.equal(snap.totalObjects, 4);
+});

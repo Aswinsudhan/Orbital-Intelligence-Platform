@@ -13,16 +13,15 @@ import {
 } from "@workspace/db";
 import { eq, sql, desc, asc, gte } from "drizzle-orm";
 import { GetOrbitalForecastQueryParams } from "@workspace/api-zod";
+import { getCatalogObjectCounts } from "../lib/data-service";
 import { buildHistoricalAnalyticsPayload } from "../lib/historical-analytics";
 
 const router = Router();
 
 router.get("/overview", async (req, res) => {
   try {
-    const [satCount, debrisCount, rocketCount, highRisk, criticalRisk, collisionWarnings, latestHistory, orbitRows] = await Promise.all([
-      db.select({ count: sql<number>`count(*)::int` }).from(satellitesTable),
-      db.select({ count: sql<number>`count(*)::int` }).from(debrisTable).where(eq(debrisTable.objectType, "DEBRIS")),
-      db.select({ count: sql<number>`count(*)::int` }).from(debrisTable).where(eq(debrisTable.objectType, "ROCKET BODY")),
+    const [counts, highRisk, criticalRisk, collisionWarnings, latestHistory, orbitRows] = await Promise.all([
+      getCatalogObjectCounts(),
       db.select({ count: sql<number>`count(*)::int` }).from(riskScoresTable).where(eq(riskScoresTable.category, "high")),
       db.select({ count: sql<number>`count(*)::int` }).from(riskScoresTable).where(eq(riskScoresTable.category, "critical")),
       db.select({ count: sql<number>`count(*)::int` }).from(collisionEventsTable).where(
@@ -39,7 +38,7 @@ router.get("/overview", async (req, res) => {
         .orderBy(desc(sql`count(*)`)),
     ]);
 
-    const totalSats = satCount[0]?.count ?? 0;
+    const totalSats = counts.satelliteCount;
     const orbitBreakdown = orbitRows.map((r) => ({
       orbitType: r.orbitType,
       count: r.count,
@@ -48,8 +47,10 @@ router.get("/overview", async (req, res) => {
 
     res.json({
       totalSatellites: totalSats,
-      totalDebris: debrisCount[0]?.count ?? 0,
-      totalRocketBodies: rocketCount[0]?.count ?? 0,
+      totalDebris: counts.debrisCount,
+      totalRocketBodies: counts.rocketBodyCount,
+      totalUnknown: counts.unknownCount,
+      totalCatalogObjects: counts.totalCatalogObjects,
       highRiskObjects: highRisk[0]?.count ?? 0,
       criticalRiskObjects: criticalRisk[0]?.count ?? 0,
       lastRefresh: latestHistory[0]?.recordedAt?.toISOString() ?? null,

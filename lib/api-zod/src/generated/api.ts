@@ -76,7 +76,7 @@ export const GetSatelliteResponse = zod.object({
  * @summary List debris and rocket bodies
  */
 export const ListDebrisQueryParams = zod.object({
-  "type": zod.enum(['debris', 'rocket_body', 'all']).optional(),
+  "type": zod.enum(['debris', 'rocket_body', 'unknown', 'all']).optional(),
   "search": zod.coerce.string().optional(),
   "page": zod.coerce.number().optional(),
   "limit": zod.coerce.number().optional()
@@ -107,6 +107,8 @@ export const GetAnalyticsOverviewResponse = zod.object({
   "totalSatellites": zod.number(),
   "totalDebris": zod.number(),
   "totalRocketBodies": zod.number(),
+  "totalUnknown": zod.number().optional(),
+  "totalCatalogObjects": zod.number().optional(),
   "highRiskObjects": zod.number(),
   "criticalRiskObjects": zod.number().optional(),
   "lastRefresh": zod.string().nullable(),
@@ -247,6 +249,8 @@ export const GetLastUpdateResponse = zod.object({
   "satelliteCount": zod.number(),
   "debrisCount": zod.number(),
   "rocketBodyCount": zod.number(),
+  "unknownCount": zod.number().optional(),
+  "totalCatalogObjects": zod.number().optional(),
   "nextRefresh": zod.string().nullish()
 })
 

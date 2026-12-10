@@ -12,5 +12,6 @@ export type ListDebrisType = typeof ListDebrisType[keyof typeof ListDebrisType];
 export const ListDebrisType = {
   debris: 'debris',
   rocket_body: 'rocket_body',
+  unknown: 'unknown',
   all: 'all',
 } as const;

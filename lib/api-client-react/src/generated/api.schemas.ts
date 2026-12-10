@@ -94,6 +94,8 @@ export interface AnalyticsOverview {
   totalSatellites: number;
   totalDebris: number;
   totalRocketBodies: number;
+  totalUnknown?: number;
+  totalCatalogObjects?: number;
   highRiskObjects: number;
   criticalRiskObjects?: number;
   /** @nullable */
@@ -192,6 +194,8 @@ export interface LastUpdateInfo {
   satelliteCount: number;
   debrisCount: number;
   rocketBodyCount: number;
+  unknownCount?: number;
+  totalCatalogObjects?: number;
   /** @nullable */
   nextRefresh?: string | null;
 }
@@ -254,6 +258,7 @@ export type ListDebrisType = typeof ListDebrisType[keyof typeof ListDebrisType];
 export const ListDebrisType = {
   debris: 'debris',
   rocket_body: 'rocket_body',
+  unknown: 'unknown',
   all: 'all',
 } as const;
 

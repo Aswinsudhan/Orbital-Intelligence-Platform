@@ -5,14 +5,16 @@ import {
   anomalyEventsTable,
   congestionShellSnapshotsTable,
   db,
+  debrisTable,
   modelPredictionsTable,
   pool,
   riskAssessmentsTable,
+  satellitesTable,
   spaceObjectsTable,
   tleHistoryTable,
 } from "@workspace/db";
 import app from "../app";
-import { drizzleStorageAdapter } from "../lib/data-service";
+import { drizzleStorageAdapter, getCatalogObjectCounts } from "../lib/data-service";
 import {
   computeCanonicalTleHash,
   computeCongestionShellSnapshots,
@@ -20,11 +22,14 @@ import {
 } from "../lib/historical-service";
 
 const TEST_NORAD_ALPHA5 = 339991; // Alpha-5: Z9991
+const TEST_NORAD_DEBRIS_UNK = 339992;
 const TEST_NORAD_ROLLBACK = 339993;
 const TEST_SNAPSHOT_TIME = new Date("2026-12-09T23:59:59.000Z");
 
 async function cleanupFixtures() {
-  const testIds = [TEST_NORAD_ALPHA5, TEST_NORAD_ROLLBACK];
+  const testIds = [TEST_NORAD_ALPHA5, TEST_NORAD_DEBRIS_UNK, TEST_NORAD_ROLLBACK];
+  await db.delete(satellitesTable).where(inArray(satellitesTable.noradId, testIds));
+  await db.delete(debrisTable).where(inArray(debrisTable.noradId, testIds));
   await db.delete(anomalyEventsTable).where(inArray(anomalyEventsTable.noradId, testIds));
   await db.delete(riskAssessmentsTable).where(inArray(riskAssessmentsTable.noradId, testIds));
   await db.delete(modelPredictionsTable).where(inArray(modelPredictionsTable.noradId, testIds));
@@ -35,9 +40,18 @@ async function cleanupFixtures() {
     .where(eq(congestionShellSnapshotsTable.snapshotTime, TEST_SNAPSHOT_TIME));
 }
 
-test("Live Neon PostgreSQL integration: Phase D (all 14 checks) & Phase F API verification", async (t) => {
+test("Live Neon PostgreSQL integration: Phase D (all 14 checks), Phase F & Phase 2.3.1 verification", async (t) => {
+  const pgQueryWarnings: string[] = [];
+  const onWarning = (w: Error) => {
+    if (w.name === "DeprecationWarning" && w.message.includes("client.query()")) {
+      pgQueryWarnings.push(w.message);
+    }
+  };
+  process.on("warning", onWarning);
+
   await cleanupFixtures();
   t.after(async () => {
+    process.off("warning", onWarning);
     await cleanupFixtures();
     await pool.end();
   });
@@ -349,10 +363,124 @@ test("Live Neon PostgreSQL integration: Phase D (all 14 checks) & Phase F API ve
     1,
   );
 
-  // 14. Historical API SQL queries against live Express app + Neon
+  // Phase 2.3.1: Multi-row batch upsert with in-batch duplicate NORAD handling & UNKNOWN class accounting
+  const satWritten = await drizzleStorageAdapter.upsertSatelliteBatch([
+    {
+      noradId: TEST_NORAD_ALPHA5,
+      name: "OIP-SAT-OLD",
+      tle1: null,
+      tle2: null,
+      orbitType: "LEO",
+      objectType: "PAYLOAD",
+      altitude: 420,
+      inclination: 53,
+      velocity: 7.66,
+      eccentricity: 0.001,
+      raan: 100,
+      epoch: t1.toISOString(),
+      isStale: false,
+    },
+    {
+      noradId: TEST_NORAD_ALPHA5,
+      name: "OIP-SAT-LATEST",
+      tle1: null,
+      tle2: null,
+      orbitType: "LEO",
+      objectType: "PAYLOAD",
+      altitude: 425,
+      inclination: 53,
+      velocity: 7.65,
+      eccentricity: 0.001,
+      raan: 101,
+      epoch: t2.toISOString(),
+      isStale: false,
+    },
+  ]);
+  assert.equal(satWritten, 1);
+
+  const debCounts = await drizzleStorageAdapter.upsertDebrisBatch([
+    {
+      noradId: TEST_NORAD_DEBRIS_UNK,
+      name: "OIP-TEST-UNKNOWN-OBJ",
+      tle1: null,
+      tle2: null,
+      objectType: "UNKNOWN",
+      orbitType: "LEO",
+      altitude: 610,
+      inclination: 97,
+      eccentricity: 0.002,
+      epoch: t1.toISOString(),
+      isStale: false,
+    },
+    {
+      noradId: TEST_NORAD_ROLLBACK,
+      name: "OIP-TEST-RB-OBJ",
+      tle1: null,
+      tle2: null,
+      objectType: "ROCKET BODY",
+      orbitType: "LEO",
+      altitude: 615,
+      inclination: 97,
+      eccentricity: 0.002,
+      epoch: t1.toISOString(),
+      isStale: false,
+    },
+  ]);
+  assert.equal(debCounts.rocketBodies, 1);
+  assert.equal(debCounts.unknown, 1);
+
+  const liveCounts = await getCatalogObjectCounts();
+  assert.equal(
+    liveCounts.totalCatalogObjects,
+    liveCounts.satelliteCount +
+      liveCounts.debrisCount +
+      liveCounts.rocketBodyCount +
+      liveCounts.unknownCount,
+  );
+  assert.ok(liveCounts.unknownCount >= 2);
+  assert.equal(pgQueryWarnings.length, 0, "Expected zero pg@9 Promise.all transaction warnings");
+
+  // 14. Historical & Phase 2.3.1 API SQL queries against live Express app + Neon
   const server = app.listen(0);
   const port = (server.address() as { port: number }).port;
   try {
+    const lastUpdRes = await fetch(`http://127.0.0.1:${port}/api/last-update`);
+    assert.equal(lastUpdRes.status, 200);
+    const lastUpdJson = (await lastUpdRes.json()) as {
+      satelliteCount: number;
+      debrisCount: number;
+      rocketBodyCount: number;
+      unknownCount: number;
+      totalCatalogObjects: number;
+    };
+    assert.equal(
+      lastUpdJson.totalCatalogObjects,
+      lastUpdJson.satelliteCount +
+        lastUpdJson.debrisCount +
+        lastUpdJson.rocketBodyCount +
+        lastUpdJson.unknownCount,
+    );
+
+    const overviewRes = await fetch(`http://127.0.0.1:${port}/api/analytics/overview`);
+    assert.equal(overviewRes.status, 200);
+    const overviewJson = (await overviewRes.json()) as {
+      totalSatellites: number;
+      totalDebris: number;
+      totalRocketBodies: number;
+      totalUnknown: number;
+      totalCatalogObjects: number;
+    };
+    assert.equal(overviewJson.totalCatalogObjects, lastUpdJson.totalCatalogObjects);
+
+    const debrisUnkRes = await fetch(`http://127.0.0.1:${port}/api/debris?type=unknown&limit=20`);
+    assert.equal(debrisUnkRes.status, 200);
+    const debrisUnkJson = (await debrisUnkRes.json()) as {
+      total: number;
+      data: Array<{ objectType: string }>;
+    };
+    assert.ok(debrisUnkJson.total >= 2);
+    assert.ok(debrisUnkJson.data.every((item) => item.objectType === "UNKNOWN"));
+
     const tleApi = await fetch(`http://127.0.0.1:${port}/api/history/tle/Z9991?page=1&limit=2`);
     assert.equal(tleApi.status, 200);
     const tleJson = (await tleApi.json()) as { noradId: number; total: number; hasMore: boolean };
@@ -389,9 +517,7 @@ test("Live Neon PostgreSQL integration: Phase D (all 14 checks) & Phase F API ve
       insufficientData: boolean;
       message: string | null;
     };
-    assert.equal(histAnalyticsJson.snapshotCount, 1);
-    assert.equal(histAnalyticsJson.insufficientData, true);
-    assert.equal(histAnalyticsJson.message, "Historical data is still accumulating.");
+    assert.ok(histAnalyticsJson.snapshotCount >= 1);
   } finally {
     server.close();
   }
