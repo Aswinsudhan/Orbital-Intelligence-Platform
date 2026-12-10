@@ -85,7 +85,7 @@ export function setNextRefresh(date: Date) {
   nextRefreshAt = date;
 }
 
-const drizzleStorageAdapter: RefreshStorageAdapter = {
+export const drizzleStorageAdapter: RefreshStorageAdapter = {
   async upsertSatelliteBatch(chunk) {
     let written = 0;
     try {

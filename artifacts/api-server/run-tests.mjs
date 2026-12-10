@@ -19,7 +19,7 @@ globalThis.__filename = __testUrl.fileURLToPath(import.meta.url);
 globalThis.__dirname = __testPath.dirname(globalThis.__filename);
 `;
 
-  const suites = ["phase1.test.ts", "phase2.test.ts"];
+  const suites = ["phase1.test.ts", "phase2.test.ts", "neon-config.test.ts"];
   const compiledFiles = [];
 
   for (const suite of suites) {
@@ -30,7 +30,7 @@ globalThis.__dirname = __testPath.dirname(globalThis.__filename);
       platform: "node",
       format: "esm",
       outfile,
-      external: ["*.node", "pino-pretty"],
+      external: ["*.node", "pino-pretty", "esbuild"],
       sourcemap: "inline",
       banner: { js: testBanner },
     });
