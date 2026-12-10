@@ -20,28 +20,6 @@ CREATE TABLE "anomaly_events" (
 	CONSTRAINT "anomaly_events_confidence_chk" CHECK ("anomaly_events"."confidence" IS NULL OR ("anomaly_events"."confidence" >= 0 AND "anomaly_events"."confidence" <= 1))
 );
 --> statement-breakpoint
-CREATE TABLE "collision_events" (
-	"id" serial PRIMARY KEY NOT NULL,
-	"object1_norad_id" integer NOT NULL,
-	"object1_name" text NOT NULL,
-	"object2_norad_id" integer NOT NULL,
-	"object2_name" text NOT NULL,
-	"miss_distance_km" real NOT NULL,
-	"risk_level" text DEFAULT 'low' NOT NULL,
-	"probability" real,
-	"predicted_time" timestamp,
-	"detected_at" timestamp DEFAULT now() NOT NULL
-);
---> statement-breakpoint
-CREATE TABLE "congestion_history" (
-	"id" serial PRIMARY KEY NOT NULL,
-	"total_objects" integer DEFAULT 0 NOT NULL,
-	"satellites" integer DEFAULT 0 NOT NULL,
-	"debris" integer DEFAULT 0 NOT NULL,
-	"rocket_bodies" integer DEFAULT 0 NOT NULL,
-	"recorded_at" timestamp DEFAULT now() NOT NULL
-);
---> statement-breakpoint
 CREATE TABLE "congestion_shell_snapshots" (
 	"id" bigserial PRIMARY KEY NOT NULL,
 	"snapshot_time" timestamp with time zone DEFAULT now() NOT NULL,
@@ -59,66 +37,6 @@ CREATE TABLE "congestion_shell_snapshots" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "congestion_shell_regime_chk" CHECK ("congestion_shell_snapshots"."orbital_regime" IN ('LEO', 'MEO', 'GEO', 'HEO', 'UNKNOWN', 'ALL')),
 	CONSTRAINT "congestion_shell_counts_chk" CHECK ("congestion_shell_snapshots"."total_object_count" >= 0 AND "congestion_shell_snapshots"."payload_count" >= 0 AND "congestion_shell_snapshots"."debris_count" >= 0 AND "congestion_shell_snapshots"."rocket_body_count" >= 0 AND "congestion_shell_snapshots"."unknown_count" >= 0 AND "congestion_shell_snapshots"."total_object_count" = ("congestion_shell_snapshots"."payload_count" + "congestion_shell_snapshots"."debris_count" + "congestion_shell_snapshots"."rocket_body_count" + "congestion_shell_snapshots"."unknown_count"))
-);
---> statement-breakpoint
-CREATE TABLE "data_refreshes" (
-	"id" serial PRIMARY KEY NOT NULL,
-	"status" text DEFAULT 'success' NOT NULL,
-	"satellites_fetched" integer DEFAULT 0,
-	"debris_fetched" integer DEFAULT 0,
-	"rocket_bodies_fetched" integer DEFAULT 0,
-	"error_message" text,
-	"triggered_by" text DEFAULT 'scheduler' NOT NULL,
-	"completed_at" timestamp DEFAULT now() NOT NULL
-);
---> statement-breakpoint
-CREATE TABLE "debris" (
-	"id" serial PRIMARY KEY NOT NULL,
-	"norad_id" integer NOT NULL,
-	"name" text NOT NULL,
-	"object_type" text DEFAULT 'DEBRIS' NOT NULL,
-	"altitude" real,
-	"inclination" real,
-	"eccentricity" real,
-	"epoch" text,
-	"tle1" text,
-	"tle2" text,
-	"last_updated" timestamp DEFAULT now() NOT NULL,
-	"created_at" timestamp DEFAULT now() NOT NULL,
-	CONSTRAINT "debris_norad_id_unique" UNIQUE("norad_id")
-);
---> statement-breakpoint
-CREATE TABLE "satellites" (
-	"id" serial PRIMARY KEY NOT NULL,
-	"norad_id" integer NOT NULL,
-	"name" text NOT NULL,
-	"orbit_type" text DEFAULT 'Unknown' NOT NULL,
-	"altitude" real,
-	"inclination" real,
-	"velocity" real,
-	"eccentricity" real,
-	"raan" real,
-	"epoch" text,
-	"tle1" text,
-	"tle2" text,
-	"last_updated" timestamp DEFAULT now() NOT NULL,
-	"created_at" timestamp DEFAULT now() NOT NULL,
-	CONSTRAINT "satellites_norad_id_unique" UNIQUE("norad_id")
-);
---> statement-breakpoint
-CREATE TABLE "risk_scores" (
-	"id" serial PRIMARY KEY NOT NULL,
-	"norad_id" integer NOT NULL,
-	"name" text NOT NULL,
-	"score" real DEFAULT 0 NOT NULL,
-	"category" text DEFAULT 'low' NOT NULL,
-	"nearby_debris_count" real DEFAULT 0,
-	"orbit_congestion" real DEFAULT 0,
-	"collision_probability" real DEFAULT 0,
-	"satellite_age" real DEFAULT 0,
-	"close_approach_frequency" real DEFAULT 0,
-	"last_calculated" timestamp DEFAULT now() NOT NULL,
-	CONSTRAINT "risk_scores_norad_id_unique" UNIQUE("norad_id")
 );
 --> statement-breakpoint
 CREATE TABLE "space_objects" (
@@ -223,10 +141,6 @@ CREATE UNIQUE INDEX "congestion_shell_snapshot_uidx" ON "congestion_shell_snapsh
 CREATE INDEX "congestion_shell_time_idx" ON "congestion_shell_snapshots" USING btree ("snapshot_time");--> statement-breakpoint
 CREATE INDEX "congestion_shell_alt_idx" ON "congestion_shell_snapshots" USING btree ("altitude_min_km","altitude_max_km");--> statement-breakpoint
 CREATE INDEX "congestion_shell_regime_time_idx" ON "congestion_shell_snapshots" USING btree ("orbital_regime","snapshot_time");--> statement-breakpoint
-CREATE INDEX "debris_norad_idx" ON "debris" USING btree ("norad_id");--> statement-breakpoint
-CREATE INDEX "debris_type_idx" ON "debris" USING btree ("object_type");--> statement-breakpoint
-CREATE INDEX "satellites_norad_idx" ON "satellites" USING btree ("norad_id");--> statement-breakpoint
-CREATE INDEX "satellites_orbit_idx" ON "satellites" USING btree ("orbit_type");--> statement-breakpoint
 CREATE INDEX "space_objects_class_idx" ON "space_objects" USING btree ("object_class");--> statement-breakpoint
 CREATE INDEX "space_objects_regime_idx" ON "space_objects" USING btree ("orbit_regime");--> statement-breakpoint
 CREATE INDEX "space_objects_last_seen_idx" ON "space_objects" USING btree ("last_seen_at");--> statement-breakpoint
