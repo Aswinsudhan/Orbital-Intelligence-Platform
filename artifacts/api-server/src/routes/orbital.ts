@@ -1,7 +1,12 @@
 import { Router } from "express";
 import { db, satellitesTable, debrisTable } from "@workspace/db";
-import { eq, or } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import * as satellite from "satellite.js";
+import {
+  isTleStale,
+  propagateTemeState,
+  validateTleLines,
+} from "../lib/orbital-validation";
 
 const router = Router();
 
@@ -9,7 +14,7 @@ const router = Router();
 router.get("/rocket-bodies", async (req, res) => {
   try {
     const limitParam = Number(req.query.limit || 500);
-    const limitNum = Math.min(2000, Math.max(1, limitParam));
+    const limitNum = Math.min(2000, Math.max(1, Number.isFinite(limitParam) ? limitParam : 500));
 
     const data = await db
       .select()
@@ -48,7 +53,6 @@ router.get("/orbital-position/:noradId", async (req, res) => {
       return;
     }
 
-    // Search in satellitesTable first
     const [sat] = await db
       .select()
       .from(satellitesTable)
@@ -63,6 +67,7 @@ router.get("/orbital-position/:noradId", async (req, res) => {
       tle2: string | null;
       inclination: number | null;
       altitude: number | null;
+      epoch: string | null;
       lastUpdated: Date;
     } | null = null;
 
@@ -70,12 +75,13 @@ router.get("/orbital-position/:noradId", async (req, res) => {
       record = {
         noradId: sat.noradId,
         name: sat.name,
-        objectType: "ACTIVE",
-        orbitType: sat.orbitType ?? "LEO",
+        objectType: "PAYLOAD",
+        orbitType: sat.orbitType ?? "UNKNOWN",
         tle1: sat.tle1,
         tle2: sat.tle2,
         inclination: sat.inclination,
         altitude: sat.altitude,
+        epoch: sat.epoch,
         lastUpdated: sat.lastUpdated,
       };
     } else {
@@ -89,11 +95,12 @@ router.get("/orbital-position/:noradId", async (req, res) => {
           noradId: deb.noradId,
           name: deb.name,
           objectType: deb.objectType,
-          orbitType: (deb.altitude ?? 0) < 2000 ? "LEO" : "MEO",
+          orbitType: "UNKNOWN",
           tle1: deb.tle1,
           tle2: deb.tle2,
           inclination: deb.inclination,
           altitude: deb.altitude,
+          epoch: deb.epoch,
           lastUpdated: deb.lastUpdated,
         };
       }
@@ -104,51 +111,52 @@ router.get("/orbital-position/:noradId", async (req, res) => {
       return;
     }
 
-    const now = new Date();
-    const satrec = satellite.twoline2satrec(record.tle1, record.tle2);
-    const posVel = satellite.propagate(satrec, now);
-
-    if (
-      !posVel ||
-      !posVel.position ||
-      typeof posVel.position === "boolean" ||
-      !posVel.velocity ||
-      typeof posVel.velocity === "boolean"
-    ) {
-      res.status(500).json({ error: "Failed to propagate orbital position from TLE" });
+    const tleCheck = validateTleLines(record.tle1, record.tle2, record.noradId);
+    if (!tleCheck.valid || !tleCheck.satrec || !tleCheck.epochUtc) {
+      req.log.warn({ noradId: record.noradId, reason: tleCheck.reason }, "Stored TLE failed validation");
+      res.status(422).json({ error: "Stored TLE failed orbital validation" });
       return;
     }
 
-    const gmst = satellite.gstime(now);
-    const pos = posVel.position as satellite.EciVec3<satellite.Kilometer>;
-    const vel = posVel.velocity as satellite.EciVec3<satellite.KilometerPerSecond>;
+    const now = new Date();
+    const currentState = propagateTemeState(tleCheck.satrec, now);
+    if (
+      !currentState.valid ||
+      !currentState.positionTemeKm ||
+      !currentState.velocityTemeKmS ||
+      currentState.latitudeDeg === undefined ||
+      currentState.longitudeDeg === undefined ||
+      currentState.altitudeKm === undefined ||
+      currentState.speedKmS === undefined
+    ) {
+      req.log.warn({ noradId: record.noradId, reason: currentState.reason }, "SGP4 propagation rejected");
+      res.status(422).json({ error: currentState.reason ?? "SGP4 propagation failed" });
+      return;
+    }
 
-    const geo = satellite.eciToGeodetic(pos, gmst);
-
-    const latitude = satellite.degreesLat(geo.latitude);
-    const longitude = satellite.degreesLong(geo.longitude);
-    const altitude = Math.round(geo.height * 10) / 10;
-
-    const velocity = Math.round(Math.sqrt(vel.x ** 2 + vel.y ** 2 + vel.z ** 2) * 100) / 100;
-
-    // Generate predicted 3D path over 1 full orbit period (approx 90-120 mins for LEO)
+    // Generate predicted 3D path over 1 full orbital period (geodetic WGS-84 ground track coordinates)
     const predictedPath: Array<{ latitude: number; longitude: number; altitude: number; timestamp: string }> = [];
-    const meanMotion = satrec.no * (720 / Math.PI); // revs per day
-    const periodMinutes = meanMotion > 0 ? 1440 / meanMotion : 95;
-    const stepSeconds = (periodMinutes * 60) / 60; // 60 points along orbit
+    const meanMotionRevPerDay = tleCheck.satrec.no * (720 / Math.PI);
+    const periodMinutes = meanMotionRevPerDay > 0 ? 1440 / meanMotionRevPerDay : 0;
 
-    for (let i = 0; i <= 60; i++) {
-      const stepDate = new Date(now.getTime() + i * stepSeconds * 1000);
-      const stepPv = satellite.propagate(satrec, stepDate);
-      if (stepPv && stepPv.position && typeof stepPv.position !== "boolean") {
-        const stepGmst = satellite.gstime(stepDate);
-        const stepGeo = satellite.eciToGeodetic(stepPv.position as satellite.EciVec3<satellite.Kilometer>, stepGmst);
-        predictedPath.push({
-          latitude: satellite.degreesLat(stepGeo.latitude),
-          longitude: satellite.degreesLong(stepGeo.longitude),
-          altitude: Math.round(stepGeo.height * 10) / 10,
-          timestamp: stepDate.toISOString(),
-        });
+    if (periodMinutes > 0 && Number.isFinite(periodMinutes)) {
+      const stepSeconds = (periodMinutes * 60) / 60;
+      for (let i = 0; i <= 60; i++) {
+        const stepDate = new Date(now.getTime() + i * stepSeconds * 1000);
+        const stepState = propagateTemeState(tleCheck.satrec, stepDate);
+        if (
+          stepState.valid &&
+          stepState.latitudeDeg !== undefined &&
+          stepState.longitudeDeg !== undefined &&
+          stepState.altitudeKm !== undefined
+        ) {
+          predictedPath.push({
+            latitude: stepState.latitudeDeg,
+            longitude: stepState.longitudeDeg,
+            altitude: stepState.altitudeKm,
+            timestamp: stepDate.toISOString(),
+          });
+        }
       }
     }
 
@@ -157,15 +165,21 @@ router.get("/orbital-position/:noradId", async (req, res) => {
       name: record.name,
       objectType: record.objectType,
       orbitType: record.orbitType,
-      latitude: Math.round(latitude * 10000) / 10000,
-      longitude: Math.round(longitude * 10000) / 10000,
-      altitude,
-      velocity,
+      coordinateFrame: "TEME",
+      latitude: currentState.latitudeDeg,
+      longitude: currentState.longitudeDeg,
+      altitude: currentState.altitudeKm,
+      velocity: currentState.speedKmS,
       inclination: record.inclination,
-      positionEci: pos,
-      velocityEci: vel,
-      tle1: record.tle1,
-      tle2: record.tle2,
+      positionTeme: currentState.positionTemeKm,
+      velocityTeme: currentState.velocityTemeKmS,
+      // Legacy aliases retained for backwards compatibility — values are in TEME (km, km/s)
+      positionEci: currentState.positionTemeKm,
+      velocityEci: currentState.velocityTemeKmS,
+      tle1: tleCheck.tle1,
+      tle2: tleCheck.tle2,
+      tleEpoch: tleCheck.epochUtc.toISOString(),
+      isStale: isTleStale(tleCheck.epochUtc, now),
       lastUpdated: record.lastUpdated,
       calculationTimestamp: now.toISOString(),
       predictedPath,

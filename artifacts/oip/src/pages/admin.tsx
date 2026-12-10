@@ -7,6 +7,7 @@ import {
 } from "@workspace/api-client-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -19,6 +20,7 @@ import {
   Play,
   Square,
   Timer,
+  KeyRound,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
@@ -66,6 +68,7 @@ export default function Admin() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [selectedInterval, setSelectedInterval] = useState(30);
+  const [adminKey, setAdminKey] = useState("");
 
   const {
     data: status,
@@ -81,6 +84,7 @@ export default function Admin() {
   const countdown = useCountdown((status as { nextRefresh?: string | null })?.nextRefresh ?? null);
 
   const refreshMutation = useTriggerRefresh({
+    request: adminKey.trim() ? { headers: { "X-Admin-Key": adminKey.trim() } } : undefined,
     mutation: {
       onSuccess: (data) => {
         toast({ title: "Sync Started", description: data.message });
@@ -115,15 +119,22 @@ export default function Admin() {
     setSchedulerPending(true);
     try {
       const baseUrl = getBaseApiUrl();
+      const headers: Record<string, string> = {};
+      if (adminKey.trim()) {
+        headers["X-Admin-Key"] = adminKey.trim();
+      }
+      if (enable) {
+        headers["Content-Type"] = "application/json";
+      }
       const res = await fetch(
         `${baseUrl}/api/admin/scheduler/${enable ? "enable" : "disable"}`,
         enable
           ? {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              headers,
               body: JSON.stringify({ intervalMinutes: selectedInterval }),
             }
-          : { method: "POST" },
+          : { method: "POST", headers },
       );
       const contentType = res.headers.get("content-type");
       if (contentType && contentType.includes("text/html")) {
@@ -179,17 +190,31 @@ export default function Admin() {
             CelesTrak telemetry ingestion and periodic background scheduler
           </p>
         </div>
-        <Button
-          onClick={() => refreshMutation.mutate(undefined as never)}
-          disabled={refreshMutation.isPending || isRefreshing}
-          size="sm"
-          className="gap-2 h-9 px-4 w-full sm:w-auto"
-        >
-          <RefreshCw
-            className={`w-3.5 h-3.5 ${refreshMutation.isPending || isRefreshing ? "animate-spin" : ""}`}
-          />
-          {refreshMutation.isPending || isRefreshing ? "Syncing..." : "Sync Data Now"}
-        </Button>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
+          <div className="relative sm:w-52">
+            <KeyRound className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
+            <Input
+              type="password"
+              value={adminKey}
+              onChange={(e) => setAdminKey(e.target.value)}
+              placeholder="X-Admin-Key"
+              aria-label="Admin API Key"
+              autoComplete="off"
+              className="h-9 pl-8 text-xs font-mono"
+            />
+          </div>
+          <Button
+            onClick={() => refreshMutation.mutate(undefined as never)}
+            disabled={refreshMutation.isPending || isRefreshing}
+            size="sm"
+            className="gap-2 h-9 px-4 w-full sm:w-auto"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${refreshMutation.isPending || isRefreshing ? "animate-spin" : ""}`}
+            />
+            {refreshMutation.isPending || isRefreshing ? "Syncing..." : "Sync Data Now"}
+          </Button>
+        </div>
       </div>
 
       {isLoading ? (
@@ -379,38 +404,45 @@ export default function Admin() {
             </CardHeader>
             <CardContent>
               <div className="divide-y divide-border border border-border rounded-md">
-                {Object.entries(typedStatus?.dataSourceStatus ?? {}).map(([source, src]) => (
-                  <div
-                    key={source}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between px-3.5 py-2.5 gap-2"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <span
-                        className={`w-2 h-2 rounded-full ${
-                          src === "connected" ? "bg-emerald-500" : "bg-red-500"
-                        }`}
-                      />
-                      <span className="font-mono text-xs text-foreground">{source}</span>
+                {Object.entries(typedStatus?.dataSourceStatus ?? {}).map(([source, src]) => {
+                  const state = String(src).toLowerCase();
+                  const dotColor =
+                    state === "connected"
+                      ? "bg-emerald-500"
+                      : state === "stale"
+                        ? "bg-amber-500"
+                        : "bg-red-500";
+                  const badgeStyle =
+                    state === "connected"
+                      ? "text-emerald-400 border-emerald-500/30 bg-emerald-500/10"
+                      : state === "stale"
+                        ? "text-amber-400 border-amber-500/30 bg-amber-500/10"
+                        : "text-red-400 border-red-500/30 bg-red-500/10";
+                  return (
+                    <div
+                      key={source}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between px-3.5 py-2.5 gap-2"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <span className={`w-2 h-2 rounded-full ${dotColor}`} />
+                        <span className="font-mono text-xs text-foreground">{source}</span>
+                      </div>
+                      <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                        <Badge
+                          variant="outline"
+                          className={`font-mono text-[10px] uppercase ${badgeStyle}`}
+                        >
+                          {state}
+                        </Badge>
+                        <span className="font-mono text-[11px]">
+                          {typedStatus?.lastRefresh
+                            ? new Date(typedStatus.lastRefresh).toLocaleTimeString()
+                            : "Never"}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                      <Badge
-                        variant="outline"
-                        className={`font-mono text-[10px] uppercase ${
-                          src === "connected"
-                            ? "text-emerald-400 border-emerald-500/30 bg-emerald-500/10"
-                            : "text-red-400 border-red-500/30 bg-red-500/10"
-                        }`}
-                      >
-                        {String(src)}
-                      </Badge>
-                      <span className="font-mono text-[11px]">
-                        {typedStatus?.lastRefresh
-                          ? new Date(typedStatus.lastRefresh).toLocaleTimeString()
-                          : "Never"}
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </CardContent>
           </Card>

@@ -1,13 +1,35 @@
 import { db, satellitesTable, debrisTable, dataRefreshesTable, congestionHistoryTable } from "@workspace/db";
-import { fetchSatellites, fetchDebris } from "./celestrak";
+import { fetchAllCatalogs, type FeedConnectionState, type FeedStatusReport } from "./celestrak";
 import { computeAllRiskScores, detectCollisionEvents } from "./risk-engine";
 import { logger } from "./logger";
+import {
+  buildFeedStatusSnapshot,
+  computeUpdatedFeedReports,
+  createInitialFeedStore,
+  executeRefreshPipeline,
+  type RefreshStorageAdapter,
+  type RefreshSummary,
+} from "./refresh-pipeline";
+
+export { computeUpdatedFeedReports, executeRefreshPipeline, type RefreshStorageAdapter, type RefreshSummary };
 
 let isRefreshing = false;
 let lastRefreshAt: Date | null = null;
 let nextRefreshAt: Date | null = null;
 let schedulerTimer: ReturnType<typeof setInterval> | null = null;
 let schedulerIntervalMinutes = 30;
+
+const feedStatusStore = createInitialFeedStore();
+
+export function getTruthfulFeedStatuses(
+  now: Date = new Date(),
+  lastKnownDbRefreshAt: Date | null = lastRefreshAt,
+): {
+  dataSourceStatus: Record<string, FeedConnectionState>;
+  feedDetails: FeedStatusReport[];
+} {
+  return buildFeedStatusSnapshot(feedStatusStore, now, lastKnownDbRefreshAt);
+}
 
 export function getRefreshState() {
   return {
@@ -51,36 +73,54 @@ export function setNextRefresh(date: Date) {
   nextRefreshAt = date;
 }
 
-export async function performDataRefresh(triggeredBy = "scheduler"): Promise<{
-  success: boolean;
-  satellitesFetched: number;
-  debrisFetched: number;
-  rocketBodiesFetched: number;
-  errorMessage?: string;
-}> {
-  if (isRefreshing) {
-    return { success: false, satellitesFetched: 0, debrisFetched: 0, rocketBodiesFetched: 0, errorMessage: "Refresh already in progress" };
-  }
-
-  isRefreshing = true;
-  logger.info({ triggeredBy }, "Starting data refresh from CelesTrak");
-
-  try {
-    const [satellites, debrisData] = await Promise.all([
-      fetchSatellites(),
-      fetchDebris(),
-    ]);
-
-    const satellites_data = satellites;
-    let satellitesFetched = 0;
-    const BATCH_SIZE = 50;
-
-    // Concurrently process batches of 50 to avoid connection pool exhaustion while maximizing speed
-    for (let i = 0; i < satellites_data.length; i += BATCH_SIZE) {
-      const chunk = satellites_data.slice(i, i + BATCH_SIZE);
-      await Promise.all(
-        chunk.map((sat) =>
-          db
+const drizzleStorageAdapter: RefreshStorageAdapter = {
+  async upsertSatelliteBatch(chunk) {
+    let written = 0;
+    try {
+      await db.transaction(async (tx) => {
+        await Promise.all(
+          chunk.map((sat) =>
+            tx
+              .insert(satellitesTable)
+              .values({
+                noradId: sat.noradId,
+                name: sat.name,
+                orbitType: sat.orbitType,
+                altitude: sat.altitude,
+                inclination: sat.inclination,
+                velocity: sat.velocity,
+                eccentricity: sat.eccentricity,
+                raan: sat.raan,
+                epoch: sat.epoch,
+                tle1: sat.tle1,
+                tle2: sat.tle2,
+                lastUpdated: new Date(),
+              })
+              .onConflictDoUpdate({
+                target: satellitesTable.noradId,
+                set: {
+                  name: sat.name,
+                  orbitType: sat.orbitType,
+                  altitude: sat.altitude,
+                  inclination: sat.inclination,
+                  velocity: sat.velocity,
+                  eccentricity: sat.eccentricity,
+                  raan: sat.raan,
+                  epoch: sat.epoch,
+                  tle1: sat.tle1,
+                  tle2: sat.tle2,
+                  lastUpdated: new Date(),
+                },
+              }),
+          ),
+        );
+      });
+      written = chunk.length;
+    } catch (batchErr) {
+      logger.warn({ batchErr }, "Satellite batch transaction failed; isolating individual records");
+      for (const sat of chunk) {
+        try {
+          await db
             .insert(satellitesTable)
             .values({
               noradId: sat.noradId,
@@ -111,20 +151,63 @@ export async function performDataRefresh(triggeredBy = "scheduler"): Promise<{
                 tle2: sat.tle2,
                 lastUpdated: new Date(),
               },
-            })
-        )
-      );
-      satellitesFetched += chunk.length;
+            });
+          written++;
+        } catch (rowErr) {
+          logger.error({ rowErr, noradId: sat.noradId }, "Failed to upsert individual satellite record");
+        }
+      }
     }
+    return written;
+  },
 
-    let debrisFetched = 0;
-    let rocketBodiesFetched = 0;
-
-    for (let i = 0; i < debrisData.length; i += BATCH_SIZE) {
-      const chunk = debrisData.slice(i, i + BATCH_SIZE);
-      await Promise.all(
-        chunk.map((d) =>
-          db
+  async upsertDebrisBatch(chunk) {
+    let debris = 0;
+    let rocketBodies = 0;
+    try {
+      await db.transaction(async (tx) => {
+        await Promise.all(
+          chunk.map((d) =>
+            tx
+              .insert(debrisTable)
+              .values({
+                noradId: d.noradId,
+                name: d.name,
+                objectType: d.objectType,
+                altitude: d.altitude,
+                inclination: d.inclination,
+                eccentricity: d.eccentricity,
+                epoch: d.epoch,
+                tle1: d.tle1,
+                tle2: d.tle2,
+                lastUpdated: new Date(),
+              })
+              .onConflictDoUpdate({
+                target: debrisTable.noradId,
+                set: {
+                  name: d.name,
+                  objectType: d.objectType,
+                  altitude: d.altitude,
+                  inclination: d.inclination,
+                  eccentricity: d.eccentricity,
+                  epoch: d.epoch,
+                  tle1: d.tle1,
+                  tle2: d.tle2,
+                  lastUpdated: new Date(),
+                },
+              }),
+          ),
+        );
+      });
+      for (const d of chunk) {
+        if (d.objectType === "DEBRIS") debris++;
+        else if (d.objectType === "ROCKET BODY") rocketBodies++;
+      }
+    } catch (batchErr) {
+      logger.warn({ batchErr }, "Debris batch transaction failed; isolating individual records");
+      for (const d of chunk) {
+        try {
+          await db
             .insert(debrisTable)
             .values({
               noradId: d.noradId,
@@ -151,56 +234,90 @@ export async function performDataRefresh(triggeredBy = "scheduler"): Promise<{
                 tle2: d.tle2,
                 lastUpdated: new Date(),
               },
-            })
-        )
-      );
-      for (const d of chunk) {
-        if (d.objectType === "DEBRIS") debrisFetched++;
-        else rocketBodiesFetched++;
+            });
+          if (d.objectType === "DEBRIS") debris++;
+          else if (d.objectType === "ROCKET BODY") rocketBodies++;
+        } catch (rowErr) {
+          logger.error({ rowErr, noradId: d.noradId }, "Failed to upsert individual debris record");
+        }
       }
     }
+    return { debris, rocketBodies };
+  },
 
+  async recordCongestionSnapshot(counts) {
     await db.insert(congestionHistoryTable).values({
-      totalObjects: satellitesFetched + debrisFetched + rocketBodiesFetched,
-      satellites: satellitesFetched,
-      debris: debrisFetched,
-      rocketBodies: rocketBodiesFetched,
+      ...counts,
       recordedAt: new Date(),
     });
+  },
 
+  async runPostIngestionAnalysis() {
     await computeAllRiskScores();
     await detectCollisionEvents();
+  },
 
-    lastRefreshAt = new Date();
-
+  async logRefreshOutcome(entry) {
     await db.insert(dataRefreshesTable).values({
-      status: "success",
-      satellitesFetched,
-      debrisFetched,
-      rocketBodiesFetched,
-      triggeredBy,
+      status: entry.status,
+      satellitesFetched: entry.satellitesFetched,
+      debrisFetched: entry.debrisFetched,
+      rocketBodiesFetched: entry.rocketBodiesFetched,
+      errorMessage: entry.errorMessage,
+      triggeredBy: entry.triggeredBy,
       completedAt: new Date(),
     });
+  },
+};
 
-    logger.info({ satellitesFetched, debrisFetched, rocketBodiesFetched }, "Data refresh complete");
-    return { success: true, satellitesFetched, debrisFetched, rocketBodiesFetched };
+export async function performDataRefresh(triggeredBy = "scheduler"): Promise<RefreshSummary> {
+  if (isRefreshing) {
+    return {
+      success: false,
+      satellitesFetched: 0,
+      debrisFetched: 0,
+      rocketBodiesFetched: 0,
+      errorMessage: "Refresh already in progress",
+    };
+  }
+
+  isRefreshing = true;
+  logger.info({ triggeredBy }, "Starting data refresh from CelesTrak");
+
+  try {
+    const summary = await executeRefreshPipeline(
+      triggeredBy,
+      () => fetchAllCatalogs(),
+      drizzleStorageAdapter,
+      feedStatusStore,
+      (date) => {
+        lastRefreshAt = date;
+      },
+    );
+    logger.info(summary, "Data refresh finished");
+    return summary;
   } catch (err) {
     const errorMessage = err instanceof Error ? err.message : String(err);
-    logger.error({ err }, "Data refresh failed");
+    logger.error({ err }, "Data refresh failed unexpectedly");
 
     try {
-      await db.insert(dataRefreshesTable).values({
+      await drizzleStorageAdapter.logRefreshOutcome({
         status: "error",
         satellitesFetched: 0,
         debrisFetched: 0,
         rocketBodiesFetched: 0,
         errorMessage,
         triggeredBy,
-        completedAt: new Date(),
       });
     } catch {}
 
-    return { success: false, satellitesFetched: 0, debrisFetched: 0, rocketBodiesFetched: 0, errorMessage };
+    return {
+      success: false,
+      satellitesFetched: 0,
+      debrisFetched: 0,
+      rocketBodiesFetched: 0,
+      errorMessage,
+    };
   } finally {
     isRefreshing = false;
   }

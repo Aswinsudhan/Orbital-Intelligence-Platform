@@ -48,7 +48,7 @@ interface CalculatedPosition {
   lat: number;
   lon: number;
   alt: number;
-  vel: number;
+  vel: number | null;
   cartesian: any; // Cesium.Cartesian3
 }
 
@@ -111,6 +111,7 @@ export default function LiveOrbitalView() {
             if (!s.tle1 || !s.tle2) continue;
             try {
               const satrec = satellite.twoline2satrec(s.tle1, s.tle2);
+              if (!satrec || satrec.error) continue;
               combined.push({
                 id: s.id ?? s.noradId,
                 noradId: s.noradId,
@@ -145,6 +146,7 @@ export default function LiveOrbitalView() {
             }
             try {
               const satrec = satellite.twoline2satrec(d.tle1, d.tle2);
+              if (!satrec || satrec.error) continue;
               const objectType = String(d.objectType ?? "DEBRIS")
                 .trim()
                 .toUpperCase()
@@ -154,7 +156,7 @@ export default function LiveOrbitalView() {
                 noradId: d.noradId,
                 name: d.name,
                 objectType: objectType === "ROCKET BODY" ? "ROCKET BODY" : "DEBRIS",
-                orbitType: (d.altitude ?? 0) < 2000 ? "LEO" : "MEO",
+                orbitType: d.orbitType || "UNKNOWN",
                 altitude: d.altitude,
                 inclination: d.inclination,
                 velocity: null,
@@ -384,14 +386,14 @@ export default function LiveOrbitalView() {
 
       try {
         const posVel = satellite.propagate(obj.satrec, now);
-        if (!posVel || !posVel.position || typeof posVel.position === "boolean") return;
+        if (obj.satrec.error || !posVel || !posVel.position || typeof posVel.position === "boolean") return;
 
         const geo = satellite.eciToGeodetic(posVel.position as satellite.EciVec3<number>, gmst);
         const lonDeg = satellite.degreesLong(geo.longitude);
         const latDeg = satellite.degreesLat(geo.latitude);
         const heightMeters = geo.height * 1000;
 
-        if (isNaN(lonDeg) || isNaN(latDeg) || isNaN(heightMeters)) return;
+        if (!Number.isFinite(lonDeg) || !Number.isFinite(latDeg) || !Number.isFinite(heightMeters) || geo.height < -100) return;
 
         const cartesian = Cesium.Cartesian3.fromDegrees(lonDeg, latDeg, heightMeters);
         const isSelected = selectedObject?.noradId === obj.noradId;
@@ -437,20 +439,25 @@ export default function LiveOrbitalView() {
 
         try {
           const posVel = satellite.propagate(obj.satrec, now);
-          if (posVel && posVel.position && typeof posVel.position !== "boolean") {
+          if (!obj.satrec.error && posVel && posVel.position && typeof posVel.position !== "boolean") {
             const geo = satellite.eciToGeodetic(posVel.position as satellite.EciVec3<number>, gmst);
             const lonDeg = satellite.degreesLong(geo.longitude);
             const latDeg = satellite.degreesLat(geo.latitude);
             const altKm = geo.height;
 
+            if (!Number.isFinite(lonDeg) || !Number.isFinite(latDeg) || !Number.isFinite(altKm) || altKm < -100) {
+              return;
+            }
+
             const cartesian = Cesium.Cartesian3.fromDegrees(lonDeg, latDeg, altKm * 1000);
             point.position = cartesian;
 
             if (selectedObject?.noradId === noradId) {
-              let velKmS = obj.velocity ?? 7.5;
+              let velKmS: number | null = obj.velocity ?? null;
               if (posVel && posVel.velocity && typeof posVel.velocity !== "boolean") {
                 const v = posVel.velocity as satellite.EciVec3<number>;
-                velKmS = Math.round(Math.sqrt(v.x ** 2 + v.y ** 2 + v.z ** 2) * 100) / 100;
+                const speed = Math.sqrt(v.x ** 2 + v.y ** 2 + v.z ** 2);
+                velKmS = Number.isFinite(speed) ? Math.round(speed * 100) / 100 : null;
               }
               setSelectedPos({
                 lat: Math.round(latDeg * 10000) / 10000,
@@ -501,13 +508,13 @@ export default function LiveOrbitalView() {
       const gmst = satellite.gstime(time);
       const posVel = satellite.propagate(satrec, time);
 
-      if (posVel && posVel.position && typeof posVel.position !== "boolean") {
+      if (!satrec.error && posVel && posVel.position && typeof posVel.position !== "boolean") {
         const geo = satellite.eciToGeodetic(posVel.position as satellite.EciVec3<number>, gmst);
         const lonDeg = satellite.degreesLong(geo.longitude);
         const latDeg = satellite.degreesLat(geo.latitude);
         const altMeters = geo.height * 1000;
 
-        if (!isNaN(lonDeg) && !isNaN(latDeg) && !isNaN(altMeters)) {
+        if (Number.isFinite(lonDeg) && Number.isFinite(latDeg) && Number.isFinite(altMeters) && geo.height >= -100) {
           pathCartesians.push(Cesium.Cartesian3.fromDegrees(lonDeg, latDeg, altMeters));
         }
       }
@@ -559,16 +566,18 @@ export default function LiveOrbitalView() {
     const gmst = satellite.gstime(now);
     const posVel = satellite.propagate(obj.satrec, now);
 
-    if (posVel && posVel.position && typeof posVel.position !== "boolean") {
+    if (!obj.satrec.error && posVel && posVel.position && typeof posVel.position !== "boolean") {
       const geo = satellite.eciToGeodetic(posVel.position as satellite.EciVec3<number>, gmst);
       const lonDeg = satellite.degreesLong(geo.longitude);
       const latDeg = satellite.degreesLat(geo.latitude);
       const altKm = geo.height;
 
-      viewer.camera.flyTo({
-        destination: Cesium.Cartesian3.fromDegrees(lonDeg, latDeg, (altKm + 3) * 1000),
-        duration: 1.8,
-      });
+      if (Number.isFinite(lonDeg) && Number.isFinite(latDeg) && Number.isFinite(altKm) && altKm >= -100) {
+        viewer.camera.flyTo({
+          destination: Cesium.Cartesian3.fromDegrees(lonDeg, latDeg, (altKm + 1500) * 1000),
+          duration: 1.8,
+        });
+      }
     }
   }, []);
 
@@ -1090,7 +1099,7 @@ export default function LiveOrbitalView() {
             <div className="bg-slate-950/70 border border-slate-800/80 p-2 rounded-xl">
               <span className="text-slate-400 block text-[9px] uppercase">Velocity</span>
               <span className="text-cyan-400 font-bold">
-                {selectedPos ? `${selectedPos.vel} km/s` : selectedObject.velocity ? `${selectedObject.velocity} km/s` : "7.66 km/s"}
+                {selectedPos?.vel != null ? `${selectedPos.vel} km/s` : selectedObject.velocity != null ? `${selectedObject.velocity} km/s` : "N/A"}
               </span>
             </div>
 

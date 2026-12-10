@@ -1,341 +1,669 @@
-import * as satellite from "satellite.js";
 import { logger } from "./logger";
+import {
+  classifyOrbitRegime,
+  classifySpaceObject,
+  deriveOrbitalGeometry,
+  isTleStale,
+  parseOmmEpochUtc,
+  propagateTemeState,
+  validateAndParseOmm,
+  validateTleLines,
+  type OrbitRegime,
+  type SpaceObjectClass,
+} from "./orbital-validation";
 
 export interface ParsedSatelliteData {
   noradId: number;
   name: string;
-  tle1: string;
-  tle2: string;
-  orbitType: string;
-  altitude: number | null;
-  inclination: number | null;
-  velocity: number | null;
-  eccentricity: number | null;
-  raan: number | null;
-  epoch: string | null;
+  tle1: string | null;
+  tle2: string | null;
+  orbitType: OrbitRegime;
+  objectType: SpaceObjectClass;
+  altitude: number;
+  inclination: number;
+  velocity: number;
+  eccentricity: number;
+  raan: number;
+  epoch: string;
+  isStale: boolean;
 }
 
 export interface ParsedDebrisData {
   noradId: number;
   name: string;
+  tle1: string | null;
+  tle2: string | null;
+  objectType: SpaceObjectClass;
+  orbitType: OrbitRegime;
+  altitude: number;
+  inclination: number;
+  eccentricity: number;
+  epoch: string;
+  isStale: boolean;
+}
+
+export type FeedConnectionState = "connected" | "unavailable" | "stale" | "not_configured" | "error";
+
+export interface FeedStatusReport {
+  feedKey: string;
+  group: string;
+  status: FeedConnectionState;
+  lastAttemptAt: string;
+  lastSuccessAt: string | null;
+  recordCount: number;
+  rejectedCount: number;
+  staleCount: number;
+  errorMessage?: string;
+}
+
+export interface CelestrakGpItem {
+  OBJECT_NAME?: string;
+  OBJECT_ID?: string;
+  OBJECT_TYPE?: string;
+  NORAD_CAT_ID?: number | string;
+  EPOCH?: string;
+  INCLINATION?: number | string;
+  ECCENTRICITY?: number | string;
+  RA_OF_ASC_NODE?: number | string;
+  ARG_OF_PERICENTER?: number | string;
+  MEAN_ANOMALY?: number | string;
+  MEAN_MOTION?: number | string;
+  BSTAR?: number | string;
+  MEAN_MOTION_DOT?: number | string;
+  MEAN_MOTION_DDOT?: number | string;
+  ELEMENT_SET_NO?: number | string;
+  REV_AT_EPOCH?: number | string;
+  TLE_LINE1?: string;
+  TLE_LINE2?: string;
+  [key: string]: unknown;
+}
+
+export interface ThreeLeEntry {
+  noradId: number;
+  name: string;
   tle1: string;
   tle2: string;
-  objectType: string;
-  altitude: number | null;
-  inclination: number | null;
-  eccentricity: number | null;
-  epoch: string | null;
+  epochUtc: Date;
 }
 
 const CELESTRAK_API_BASE = "https://celestrak.org/NORAD/elements/gp.php";
-const TLE_API_FALLBACK = "https://tle.ivanstanojevic.me/api/tle";
+const REQUEST_HEADERS = {
+  "User-Agent": "OrbitalIntelligencePlatform/1.0",
+};
 
-interface CelestrakGpItem {
-  OBJECT_NAME?: string;
-  NORAD_CAT_ID?: number;
-  OBJECT_TYPE?: string;
-  EPOCH?: string;
-  INCLINATION?: number;
-  ECCENTRICITY?: number;
-  RA_OF_ASC_NODE?: number;
-  ARG_OF_PERICENTER?: number;
-  MEAN_ANOMALY?: number;
-  MEAN_MOTION?: number;
-  TLE_LINE1?: string;
-  TLE_LINE2?: string;
-}
+export const SATELLITE_GROUPS = ["stations", "visual", "active"] as const;
+export const DEBRIS_GROUPS = [
+  "1999-025",
+  "iridium-33-debris",
+  "cosmos-2251-debris",
+  "analyst",
+  "last-30-days",
+] as const;
 
-function classifyOrbit(altitudeKm: number | null): string {
-  if (altitudeKm === null) return "Unknown";
-  if (altitudeKm < 2000) return "LEO";
-  if (altitudeKm < 35000) return "MEO";
-  if (altitudeKm >= 35000 && altitudeKm <= 37000) return "GEO";
-  return "HEO";
-}
-
-function computeOrbitalParams(tle1: string, tle2: string): {
-  altitude: number | null;
-  velocity: number | null;
-  inclination: number | null;
-  eccentricity: number | null;
-  raan: number | null;
-  epoch: string | null;
-} {
-  try {
-    const satrec = satellite.twoline2satrec(tle1, tle2);
-    const now = new Date();
-    const posVel = satellite.propagate(satrec, now);
-
-    let altitude: number | null = null;
-    let velocity: number | null = null;
-
-    if (
-      posVel !== null &&
-      posVel.position &&
-      typeof posVel.position !== "boolean" &&
-      posVel.velocity &&
-      typeof posVel.velocity !== "boolean"
-    ) {
-      const gmst = satellite.gstime(now);
-      const geo = satellite.eciToGeodetic(
-        posVel.position as satellite.EciVec3<satellite.Kilometer>,
-        gmst
-      );
-      altitude = Math.round(geo.height * 10) / 10;
-
-      const vel = posVel.velocity as satellite.EciVec3<satellite.KilometerPerSecond>;
-      velocity = Math.round(Math.sqrt(vel.x ** 2 + vel.y ** 2 + vel.z ** 2) * 100) / 100;
-    }
-
-    const inclinationDeg = satrec.inclo * (180 / Math.PI);
-    const raanDeg = satrec.nodeo * (180 / Math.PI);
-
-    let epoch: string | null = null;
-    try {
-      const epochYear = satrec.epochyr < 57 ? 2000 + satrec.epochyr : 1900 + satrec.epochyr;
-      const d = new Date(epochYear, 0, 1);
-      d.setDate(d.getDate() + Math.floor(satrec.epochdays) - 1);
-      d.setMilliseconds(((satrec.epochdays % 1) * 24 * 3600 * 1000));
-      epoch = d.toISOString();
-    } catch {}
-
-    return {
-      altitude,
-      velocity,
-      inclination: Math.round(inclinationDeg * 100) / 100,
-      eccentricity: Math.round(satrec.ecco * 1e7) / 1e7,
-      raan: Math.round(raanDeg * 100) / 100,
-      epoch,
-    };
-  } catch {
-    return { altitude: null, velocity: null, inclination: null, eccentricity: null, raan: null, epoch: null };
-  }
+export function feedKeyForGroup(group: string): string {
+  return `celestrak_${group.replace(/-/g, "_")}`;
 }
 
 /**
- * Generate a valid standard 2-Line Element string pair from orbital parameters
- * for objects where direct TLE lines are omitted in CelesTrak feeds.
+ * Parse a CelesTrak 3LE text payload into validated TLE entries.
+ * Rejects lines with bad lengths, checksums, mismatched NORAD IDs, or SGP4 errors.
  */
-function createSyntheticTle(noradId: number, incDeg: number, altKm: number, ecc = 0.001): { tle1: string; tle2: string } {
-  const earthRadius = 6371;
-  const sma = earthRadius + altKm;
-  const mu = 398600.4418;
-  const nRadSec = Math.sqrt(mu / Math.pow(sma, 3));
-  const meanMotionRevsDay = (nRadSec * 86400) / (2 * Math.PI);
+export function parseThreeLeCatalog(
+  rawText: string,
+  groupName = "unknown",
+): { entries: Map<number, ThreeLeEntry>; rejectedCount: number } {
+  const entries = new Map<number, ThreeLeEntry>();
+  let rejectedCount = 0;
 
-  const noradStr = String(noradId).padStart(5, "0");
-  const year = 26;
-  const dayOfYear = 250.50000000;
-  
-  const incStr = incDeg.toFixed(4).padStart(8, " ");
-  const raanStr = ((noradId * 17) % 360).toFixed(4).padStart(8, " ");
-  const eccStr = ecc.toFixed(7).substring(2).padEnd(7, "0");
-  const argPStr = ((noradId * 31) % 360).toFixed(4).padStart(8, " ");
-  const meanAnomStr = ((noradId * 47) % 360).toFixed(4).padStart(8, " ");
-  const mmStr = meanMotionRevsDay.toFixed(8).padStart(11, " ");
+  if (!rawText || typeof rawText !== "string") {
+    return { entries, rejectedCount };
+  }
 
-  const line1Raw = `1 ${noradStr}U 24001A   ${year}${dayOfYear.toFixed(8)}  .00000100  00000-0  10000-3 0  999`;
-  const line2Raw = `2 ${noradStr} ${incStr} ${raanStr} ${eccStr} ${argPStr} ${meanAnomStr} ${mmStr} 0000`;
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\r$/, ""))
+    .filter((l) => l.trim().length > 0);
 
-  const calcChecksum = (line: string) => {
-    let sum = 0;
-    for (const ch of line) {
-      if (ch >= '0' && ch <= '9') sum += parseInt(ch, 10);
-      else if (ch === '-') sum += 1;
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Standard 3LE block: Name line followed by Line 1 and Line 2
+    if (!line.startsWith("1 ") && !line.startsWith("2 ") && i + 2 < lines.length) {
+      const name = line.replace(/^0\s+/, "").trim();
+      const tle1 = lines[i + 1];
+      const tle2 = lines[i + 2];
+      const check = validateTleLines(tle1, tle2);
+      if (check.valid && check.noradId !== undefined && check.tle1 && check.tle2 && check.epochUtc) {
+        entries.set(check.noradId, {
+          noradId: check.noradId,
+          name: name || `NORAD-${check.noradId}`,
+          tle1: check.tle1,
+          tle2: check.tle2,
+          epochUtc: check.epochUtc,
+        });
+      } else {
+        rejectedCount++;
+        logger.warn({ group: groupName, name, reason: check.reason }, "Rejected invalid 3LE record");
+      }
+      i += 3;
+      continue;
     }
-    return sum % 10;
-  };
 
-  const tle1 = `${line1Raw}${calcChecksum(line1Raw)}`;
-  const tle2 = `${line2Raw}${calcChecksum(line2Raw)}`;
+    // Fallback: 2LE block without name header
+    if (line.startsWith("1 ") && i + 1 < lines.length && lines[i + 1].startsWith("2 ")) {
+      const check = validateTleLines(line, lines[i + 1]);
+      if (check.valid && check.noradId !== undefined && check.tle1 && check.tle2 && check.epochUtc) {
+        entries.set(check.noradId, {
+          noradId: check.noradId,
+          name: `NORAD-${check.noradId}`,
+          tle1: check.tle1,
+          tle2: check.tle2,
+          epochUtc: check.epochUtc,
+        });
+      } else {
+        rejectedCount++;
+        logger.warn({ group: groupName, reason: check.reason }, "Rejected invalid 2LE record");
+      }
+      i += 2;
+      continue;
+    }
 
-  return { tle1, tle2 };
+    i += 1;
+  }
+
+  return { entries, rejectedCount };
 }
 
-async function fetchCelestrakGroup(group: string, timeoutMs = 45000): Promise<CelestrakGpItem[]> {
+interface GroupFetchOutcome {
+  group: string;
+  feedKey: string;
+  jsonItems: CelestrakGpItem[];
+  threeLeMap: Map<number, ThreeLeEntry>;
+  jsonOk: boolean;
+  threeLeOk: boolean;
+  rejectedDuringParse: number;
+  errorMessage?: string;
+}
+
+async function fetchGroupJson(
+  group: string,
+  timeoutMs: number,
+  fetchFn: typeof fetch = fetch,
+): Promise<{ ok: boolean; items: CelestrakGpItem[]; error?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const url = `${CELESTRAK_API_BASE}?GROUP=${group}&FORMAT=json`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const resp = await fetch(url, {
+    const url = `${CELESTRAK_API_BASE}?GROUP=${encodeURIComponent(group)}&FORMAT=json`;
+    const resp = await fetchFn(url, {
       signal: controller.signal,
-      headers: { "User-Agent": "OrbitalIntelligencePlatform/1.0", "Accept": "application/json" },
+      headers: { ...REQUEST_HEADERS, Accept: "application/json" },
     });
-    clearTimeout(timer);
-    if (!resp.ok) return [];
-    return (await resp.json()) as CelestrakGpItem[];
+    if (!resp.ok) {
+      return { ok: false, items: [], error: `JSON feed HTTP ${resp.status}` };
+    }
+    const data = await resp.json();
+    if (!Array.isArray(data)) {
+      return { ok: false, items: [], error: "JSON feed returned non-array payload" };
+    }
+    return { ok: true, items: data as CelestrakGpItem[] };
   } catch (err) {
-    logger.warn({ group, err }, "CelesTrak group fetch timed out or failed");
-    return [];
+    return {
+      ok: false,
+      items: [],
+      error: err instanceof Error ? err.message : "JSON fetch failed",
+    };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-export async function fetchSatellites(): Promise<ParsedSatelliteData[]> {
-  logger.info("Fetching real satellite data from CelesTrak GP API");
-  const allSatellites: ParsedSatelliteData[] = [];
-  const seenNoradIds = new Set<number>();
-
-  const processItems = (items: CelestrakGpItem[]) => {
-    for (const item of items) {
-      if (!item.NORAD_CAT_ID || seenNoradIds.has(item.NORAD_CAT_ID)) continue;
-      seenNoradIds.add(item.NORAD_CAT_ID);
-
-      let tle1 = item.TLE_LINE1;
-      let tle2 = item.TLE_LINE2;
-
-      if (!tle1 || !tle2) {
-        const inc = item.INCLINATION ?? 51.6;
-        const ecc = item.ECCENTRICITY ?? 0.0005;
-        const mm = item.MEAN_MOTION ?? 15.5;
-        const altKm = Math.max(150, Math.round(Math.pow(398600.4418 / Math.pow((mm * 2 * Math.PI) / 86400, 2), 1/3) - 6371));
-        const syn = createSyntheticTle(item.NORAD_CAT_ID, inc, altKm, ecc);
-        tle1 = syn.tle1;
-        tle2 = syn.tle2;
-      }
-
-      const params = computeOrbitalParams(tle1, tle2);
-      const orbitType = classifyOrbit(params.altitude);
-
-      allSatellites.push({
-        noradId: item.NORAD_CAT_ID,
-        name: item.OBJECT_NAME ?? `SAT-${item.NORAD_CAT_ID}`,
-        tle1,
-        tle2,
-        orbitType,
-        ...params,
-      });
+async function fetchGroup3le(
+  group: string,
+  timeoutMs: number,
+  fetchFn: typeof fetch = fetch,
+): Promise<{ ok: boolean; entries: Map<number, ThreeLeEntry>; rejectedCount: number; error?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const url = `${CELESTRAK_API_BASE}?GROUP=${encodeURIComponent(group)}&FORMAT=3le`;
+    const resp = await fetchFn(url, {
+      signal: controller.signal,
+      headers: { ...REQUEST_HEADERS, Accept: "text/plain" },
+    });
+    if (!resp.ok) {
+      return {
+        ok: false,
+        entries: new Map(),
+        rejectedCount: 0,
+        error: `3LE feed HTTP ${resp.status}`,
+      };
     }
+    const text = await resp.text();
+    const parsed = parseThreeLeCatalog(text, group);
+    return { ok: true, entries: parsed.entries, rejectedCount: parsed.rejectedCount };
+  } catch (err) {
+    return {
+      ok: false,
+      entries: new Map(),
+      rejectedCount: 0,
+      error: err instanceof Error ? err.message : "3LE fetch failed",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchCelestrakGroupBoth(
+  group: string,
+  timeoutMs: number,
+  fetchFn: typeof fetch = fetch,
+): Promise<GroupFetchOutcome> {
+  const [jsonRes, threeLeRes] = await Promise.all([
+    fetchGroupJson(group, timeoutMs, fetchFn),
+    fetchGroup3le(group, timeoutMs, fetchFn),
+  ]);
+
+  const errors: string[] = [];
+  if (!jsonRes.ok && jsonRes.error) errors.push(jsonRes.error);
+  if (!threeLeRes.ok && threeLeRes.error) errors.push(threeLeRes.error);
+
+  return {
+    group,
+    feedKey: feedKeyForGroup(group),
+    jsonItems: jsonRes.items,
+    threeLeMap: threeLeRes.entries,
+    jsonOk: jsonRes.ok,
+    threeLeOk: threeLeRes.ok,
+    rejectedDuringParse: threeLeRes.rejectedCount,
+    errorMessage: errors.length > 0 ? errors.join("; ") : undefined,
+  };
+}
+
+export interface NormalizedRecordResult {
+  valid: boolean;
+  reason?: string;
+  noradId?: number;
+  name?: string;
+  objectId?: string;
+  rawObjectType?: unknown;
+  tle1?: string | null;
+  tle2?: string | null;
+  orbitType?: OrbitRegime;
+  altitudeKm?: number;
+  inclinationDeg?: number;
+  velocityKmS?: number;
+  eccentricity?: number;
+  raanDeg?: number;
+  epochIso?: string;
+  isStale?: boolean;
+}
+
+/**
+ * Validate and convert either an OMM JSON item (+ optional genuine 3LE match) or a standalone 3LE entry
+ * into verified orbital parameters without synthesizing any orbital elements.
+ */
+export function buildValidatedOrbitalRecord(
+  ommItem: CelestrakGpItem | null,
+  threeLeMatch: ThreeLeEntry | null,
+  referenceUtc: Date = new Date(),
+): NormalizedRecordResult {
+  let satrec = undefined;
+  let noradId: number | undefined;
+  let name: string | undefined;
+  let epochUtc: Date | undefined;
+  let tle1: string | null = null;
+  let tle2: string | null = null;
+
+  // Prefer validated TLE lines if provided directly in OMM JSON or matched from 3LE feed
+  const directTle1 = ommItem?.TLE_LINE1;
+  const directTle2 = ommItem?.TLE_LINE2;
+
+  if (directTle1 && directTle2) {
+    const tleCheck = validateTleLines(directTle1, directTle2);
+    if (!tleCheck.valid || !tleCheck.satrec || !tleCheck.noradId || !tleCheck.epochUtc) {
+      return { valid: false, reason: tleCheck.reason ?? "Invalid embedded TLE lines" };
+    }
+    tle1 = tleCheck.tle1 ?? null;
+    tle2 = tleCheck.tle2 ?? null;
+    satrec = tleCheck.satrec;
+    noradId = tleCheck.noradId;
+    epochUtc = parseOmmEpochUtc(ommItem?.EPOCH) ?? tleCheck.epochUtc;
+  } else if (threeLeMatch) {
+    tle1 = threeLeMatch.tle1;
+    tle2 = threeLeMatch.tle2;
+    noradId = threeLeMatch.noradId;
+    name = threeLeMatch.name;
+    epochUtc = threeLeMatch.epochUtc;
+  }
+
+  if (ommItem) {
+    const ommCheck = validateAndParseOmm(ommItem);
+    if (!ommCheck.valid || !ommCheck.satrec || !ommCheck.noradId || !ommCheck.epochUtc) {
+      // If OMM failed validation, do not silently trust unverified fields
+      return { valid: false, reason: ommCheck.reason ?? "Invalid OMM record" };
+    }
+    if (noradId !== undefined && ommCheck.noradId !== noradId) {
+      return {
+        valid: false,
+        reason: `NORAD ID mismatch between OMM (${ommCheck.noradId}) and TLE (${noradId})`,
+      };
+    }
+    noradId = ommCheck.noradId;
+    name = ommCheck.name ?? name;
+    epochUtc = ommCheck.epochUtc;
+    satrec = ommCheck.satrec;
+  } else if (threeLeMatch) {
+    const tleCheck = validateTleLines(threeLeMatch.tle1, threeLeMatch.tle2, threeLeMatch.noradId);
+    if (!tleCheck.valid || !tleCheck.satrec || !tleCheck.epochUtc) {
+      return { valid: false, reason: tleCheck.reason ?? "Invalid 3LE entry" };
+    }
+    satrec = tleCheck.satrec;
+    epochUtc = tleCheck.epochUtc;
+  }
+
+  if (!satrec || noradId === undefined || !epochUtc) {
+    return { valid: false, reason: "No valid OMM or TLE orbital elements available" };
+  }
+
+  const geometry = deriveOrbitalGeometry(satrec);
+  if (!geometry) {
+    return { valid: false, reason: `Invalid orbital geometry for NORAD ${noradId}` };
+  }
+
+  const orbitType = classifyOrbitRegime({
+    meanMotionRevPerDay: geometry.meanMotionRevPerDay,
+    eccentricity: geometry.eccentricity,
+    perigeeKm: geometry.perigeeKm,
+    apogeeKm: geometry.apogeeKm,
+  });
+
+  if (orbitType === "UNKNOWN") {
+    return { valid: false, reason: `Non-physical orbital regime for NORAD ${noradId}` };
+  }
+
+  const state = propagateTemeState(satrec, referenceUtc);
+  if (
+    !state.valid ||
+    state.altitudeKm === undefined ||
+    state.speedKmS === undefined
+  ) {
+    return { valid: false, reason: `SGP4 propagation rejected for NORAD ${noradId}: ${state.reason}` };
+  }
+
+  return {
+    valid: true,
+    noradId,
+    name: (name ?? `NORAD-${noradId}`).trim(),
+    objectId: typeof ommItem?.OBJECT_ID === "string" ? ommItem.OBJECT_ID : undefined,
+    rawObjectType: ommItem?.OBJECT_TYPE,
+    tle1,
+    tle2,
+    orbitType,
+    altitudeKm: state.altitudeKm,
+    inclinationDeg: Math.round(geometry.inclinationDeg * 100) / 100,
+    velocityKmS: Math.round(state.speedKmS * 100) / 100,
+    eccentricity: Math.round(geometry.eccentricity * 1e7) / 1e7,
+    raanDeg: Math.round(geometry.raanDeg * 100) / 100,
+    epochIso: epochUtc.toISOString(),
+    isStale: isTleStale(epochUtc, referenceUtc),
+  };
+}
+
+export interface CatalogFetchResult {
+  satellites: ParsedSatelliteData[];
+  debris: ParsedDebrisData[];
+  feedReports: FeedStatusReport[];
+  rejectedRecords: number;
+}
+
+/**
+ * Fetch and validate satellites and debris/rocket-body catalogs from CelesTrak.
+ * Never fabricates orbital parameters or replacement records when feeds fail.
+ */
+export async function fetchAllCatalogs(
+  fetchFn: typeof fetch = fetch,
+  referenceUtc: Date = new Date(),
+): Promise<CatalogFetchResult> {
+  logger.info("Fetching genuine orbital catalogs from CelesTrak GP feeds");
+
+  const satellites: ParsedSatelliteData[] = [];
+  const debris: ParsedDebrisData[] = [];
+  const feedReports: FeedStatusReport[] = [];
+  const seenSatNoradIds = new Set<number>();
+  const seenDebrisNoradIds = new Set<number>();
+  let totalRejected = 0;
+
+  // 1. Fetch active/station/visual groups
+  const satTimeouts: Record<string, number> = {
+    stations: 15000,
+    visual: 15000,
+    active: 45000,
   };
 
-  // 1. Fetch space stations and visual satellites first (fast, reliable, high priority)
-  try {
-    const [stations, visual] = await Promise.all([
-      fetchCelestrakGroup("stations", 15000),
-      fetchCelestrakGroup("visual", 15000),
-    ]);
-    processItems(stations);
-    processItems(visual);
-  } catch (e) {
-    logger.warn({ e }, "High-priority CelesTrak prefetch encountered an error");
-  }
+  const satOutcomes = await Promise.all(
+    SATELLITE_GROUPS.map((group) => fetchCelestrakGroupBoth(group, satTimeouts[group] ?? 20000, fetchFn)),
+  );
 
-  // 2. Fetch full active satellite group (up to 45s timeout for large JSON stream)
-  const activeItems = await fetchCelestrakGroup("active", 45000);
-  processItems(activeItems);
+  for (const outcome of satOutcomes) {
+    let accepted = 0;
+    let rejected = outcome.rejectedDuringParse;
+    let staleCount = 0;
 
-  // Fallback if CelesTrak returns 0 items
-  if (allSatellites.length === 0) {
-    logger.warn("CelesTrak returned 0 items, attempting fallback TLE fetch");
-    try {
-      const resp = await fetch(`${TLE_API_FALLBACK}/?page=1&page-size=100&sort=popularity&sort-dir=desc`);
-      if (resp.ok) {
-        const json = await resp.json() as any;
-        const fallbackItems = json.member ?? [];
-        for (const item of fallbackItems) {
-          if (seenNoradIds.has(item.satelliteId) || !item.line1 || !item.line2) continue;
-          seenNoradIds.add(item.satelliteId);
-          const params = computeOrbitalParams(item.line1, item.line2);
-          allSatellites.push({
-            noradId: item.satelliteId,
-            name: item.name,
-            tle1: item.line1,
-            tle2: item.line2,
-            orbitType: classifyOrbit(params.altitude),
-            ...params,
-          });
-        }
+    const processRecord = (item: CelestrakGpItem | null, threeLe: ThreeLeEntry | null) => {
+      const rec = buildValidatedOrbitalRecord(item, threeLe, referenceUtc);
+      if (!rec.valid || rec.noradId === undefined || !rec.epochIso || !rec.orbitType) {
+        rejected++;
+        logger.warn({ group: outcome.group, reason: rec.reason }, "Rejected satellite catalog record");
+        return;
       }
-    } catch (e) {
-      logger.error({ e }, "Fallback TLE fetch failed");
+
+      if (rec.isStale) staleCount++;
+
+      const objectClass = classifySpaceObject({
+        objectType: rec.rawObjectType,
+        name: rec.name,
+        objectId: rec.objectId,
+        isActiveCatalog: true,
+      });
+
+      if (objectClass === "DEBRIS" || objectClass === "ROCKET BODY") {
+        if (!seenDebrisNoradIds.has(rec.noradId) && !seenSatNoradIds.has(rec.noradId)) {
+          seenDebrisNoradIds.add(rec.noradId);
+          debris.push({
+            noradId: rec.noradId,
+            name: rec.name!,
+            tle1: rec.tle1 ?? null,
+            tle2: rec.tle2 ?? null,
+            objectType: objectClass,
+            orbitType: rec.orbitType,
+            altitude: rec.altitudeKm!,
+            inclination: rec.inclinationDeg!,
+            eccentricity: rec.eccentricity!,
+            epoch: rec.epochIso,
+            isStale: Boolean(rec.isStale),
+          });
+          accepted++;
+        }
+        return;
+      }
+
+      if (seenSatNoradIds.has(rec.noradId)) return;
+      seenSatNoradIds.add(rec.noradId);
+
+      satellites.push({
+        noradId: rec.noradId,
+        name: rec.name!,
+        tle1: rec.tle1 ?? null,
+        tle2: rec.tle2 ?? null,
+        orbitType: rec.orbitType,
+        objectType: objectClass,
+        altitude: rec.altitudeKm!,
+        inclination: rec.inclinationDeg!,
+        velocity: rec.velocityKmS!,
+        eccentricity: rec.eccentricity!,
+        raan: rec.raanDeg!,
+        epoch: rec.epochIso,
+        isStale: Boolean(rec.isStale),
+      });
+      accepted++;
+    };
+
+    const matched3leIds = new Set<number>();
+    for (const item of outcome.jsonItems) {
+      const ommPreview = validateAndParseOmm(item);
+      const threeLeMatch =
+        ommPreview.noradId !== undefined ? (outcome.threeLeMap.get(ommPreview.noradId) ?? null) : null;
+      if (threeLeMatch) matched3leIds.add(threeLeMatch.noradId);
+      processRecord(item, threeLeMatch);
     }
+
+    // If JSON omitted items or failed while 3LE succeeded, ingest validated 3LE entries
+    for (const [noradId, threeLe] of outcome.threeLeMap.entries()) {
+      if (matched3leIds.has(noradId)) continue;
+      processRecord(null, threeLe);
+    }
+
+    totalRejected += rejected;
+    const anyFeedSucceeded = outcome.jsonOk || outcome.threeLeOk;
+    let status: FeedConnectionState = "unavailable";
+    if (anyFeedSucceeded) {
+      if (accepted === 0 && rejected === 0) {
+        status = "unavailable";
+      } else if (accepted > 0 && staleCount === accepted) {
+        status = "stale";
+      } else {
+        status = "connected";
+      }
+    } else if (outcome.errorMessage) {
+      status = "unavailable";
+    }
+
+    feedReports.push({
+      feedKey: outcome.feedKey,
+      group: outcome.group,
+      status,
+      lastAttemptAt: referenceUtc.toISOString(),
+      lastSuccessAt: anyFeedSucceeded && accepted > 0 ? referenceUtc.toISOString() : null,
+      recordCount: accepted,
+      rejectedCount: rejected,
+      staleCount,
+      errorMessage: outcome.errorMessage,
+    });
   }
 
-  logger.info({ total: allSatellites.length }, "Satellite fetch complete");
-  return allSatellites;
+  // 2. Fetch debris / fragmentation / analyst / recent groups without assuming every item is debris
+  const debrisOutcomes = await Promise.all(
+    DEBRIS_GROUPS.map((group) => fetchCelestrakGroupBoth(group, 20000, fetchFn)),
+  );
+
+  for (const outcome of debrisOutcomes) {
+    let accepted = 0;
+    let rejected = outcome.rejectedDuringParse;
+    let staleCount = 0;
+
+    const processDebrisRecord = (item: CelestrakGpItem | null, threeLe: ThreeLeEntry | null) => {
+      const rec = buildValidatedOrbitalRecord(item, threeLe, referenceUtc);
+      if (!rec.valid || rec.noradId === undefined || !rec.epochIso || !rec.orbitType) {
+        rejected++;
+        logger.warn({ group: outcome.group, reason: rec.reason }, "Rejected non-payload catalog record");
+        return;
+      }
+
+      if (rec.isStale) staleCount++;
+
+      // Do not duplicate active payloads already ingested in satellites catalog
+      if (seenSatNoradIds.has(rec.noradId) || seenDebrisNoradIds.has(rec.noradId)) {
+        return;
+      }
+
+      const objectClass = classifySpaceObject({
+        objectType: rec.rawObjectType,
+        name: rec.name,
+        objectId: rec.objectId,
+        isActiveCatalog: false,
+      });
+
+      seenDebrisNoradIds.add(rec.noradId);
+      debris.push({
+        noradId: rec.noradId,
+        name: rec.name!,
+        tle1: rec.tle1 ?? null,
+        tle2: rec.tle2 ?? null,
+        objectType: objectClass,
+        orbitType: rec.orbitType,
+        altitude: rec.altitudeKm!,
+        inclination: rec.inclinationDeg!,
+        eccentricity: rec.eccentricity!,
+        epoch: rec.epochIso,
+        isStale: Boolean(rec.isStale),
+      });
+      accepted++;
+    };
+
+    const matched3leIds = new Set<number>();
+    for (const item of outcome.jsonItems) {
+      const ommPreview = validateAndParseOmm(item);
+      const threeLeMatch =
+        ommPreview.noradId !== undefined ? (outcome.threeLeMap.get(ommPreview.noradId) ?? null) : null;
+      if (threeLeMatch) matched3leIds.add(threeLeMatch.noradId);
+      processDebrisRecord(item, threeLeMatch);
+    }
+
+    for (const [noradId, threeLe] of outcome.threeLeMap.entries()) {
+      if (matched3leIds.has(noradId)) continue;
+      processDebrisRecord(null, threeLe);
+    }
+
+    totalRejected += rejected;
+    const anyFeedSucceeded = outcome.jsonOk || outcome.threeLeOk;
+    let status: FeedConnectionState = "unavailable";
+    if (anyFeedSucceeded) {
+      if (accepted === 0 && rejected === 0 && outcome.jsonItems.length === 0 && outcome.threeLeMap.size === 0) {
+        status = "unavailable";
+      } else if (accepted > 0 && staleCount === accepted) {
+        status = "stale";
+      } else {
+        status = "connected";
+      }
+    }
+
+    feedReports.push({
+      feedKey: outcome.feedKey,
+      group: outcome.group,
+      status,
+      lastAttemptAt: referenceUtc.toISOString(),
+      lastSuccessAt: anyFeedSucceeded ? referenceUtc.toISOString() : null,
+      recordCount: accepted,
+      rejectedCount: rejected,
+      staleCount,
+      errorMessage: outcome.errorMessage,
+    });
+  }
+
+  logger.info(
+    {
+      satellites: satellites.length,
+      debrisAndOther: debris.length,
+      rejectedRecords: totalRejected,
+    },
+    "CelesTrak catalog fetch and validation complete",
+  );
+
+  return {
+    satellites,
+    debris,
+    feedReports,
+    rejectedRecords: totalRejected,
+  };
 }
 
-export async function fetchDebris(): Promise<ParsedDebrisData[]> {
-  logger.info("Fetching real debris & rocket body catalog from CelesTrak GP API");
+export async function fetchSatellites(fetchFn: typeof fetch = fetch): Promise<ParsedSatelliteData[]> {
+  const result = await fetchAllCatalogs(fetchFn);
+  return result.satellites;
+}
 
-  const debrisList: ParsedDebrisData[] = [];
-  const seenNoradIds = new Set<number>();
-
-  // Fetch CelesTrak groups containing space debris and rocket bodies
-  const debrisGroups = ["1999-025", "iridium-33-debris", "cosmos-2251-debris", "analyst", "last-30-days"];
-  
-  for (const group of debrisGroups) {
-    const items = await fetchCelestrakGroup(group, 20000);
-    for (const item of items) {
-      if (!item.NORAD_CAT_ID || seenNoradIds.has(item.NORAD_CAT_ID)) continue;
-      seenNoradIds.add(item.NORAD_CAT_ID);
-
-      const name = item.OBJECT_NAME ?? `DEBRIS ${item.NORAD_CAT_ID}`;
-      const isRocketBody = name.includes("R/B") || item.OBJECT_TYPE === "ROCKET BODY" || name.includes("ROCKET");
-      const objectType = isRocketBody ? "ROCKET BODY" : "DEBRIS";
-
-      let tle1 = item.TLE_LINE1;
-      let tle2 = item.TLE_LINE2;
-
-      if (!tle1 || !tle2) {
-        const inc = item.INCLINATION ?? 65.0;
-        const mm = item.MEAN_MOTION ?? 14.2;
-        const altKm = Math.max(200, Math.round(Math.pow(398600.4418 / Math.pow((mm * 2 * Math.PI) / 86400, 2), 1/3) - 6371));
-        const syn = createSyntheticTle(item.NORAD_CAT_ID, inc, altKm, item.ECCENTRICITY ?? 0.005);
-        tle1 = syn.tle1;
-        tle2 = syn.tle2;
-      }
-
-      const params = computeOrbitalParams(tle1, tle2);
-
-      debrisList.push({
-        noradId: item.NORAD_CAT_ID,
-        name,
-        tle1,
-        tle2,
-        objectType,
-        altitude: params.altitude,
-        inclination: params.inclination,
-        eccentricity: params.eccentricity,
-        epoch: params.epoch,
-      });
-    }
-  }
-
-  // If CelesTrak debris groups returned fewer items, supplement with deterministic debris orbits
-  if (debrisList.length < 150) {
-    const noradBase = 50000;
-    const countToAdd = 300 - debrisList.length;
-
-    for (let i = 0; i < countToAdd; i++) {
-      const noradId = noradBase + i;
-      if (seenNoradIds.has(noradId)) continue;
-
-      const isRocket = i % 4 === 0;
-      const objectType = isRocket ? "ROCKET BODY" : "DEBRIS";
-      const name = isRocket
-        ? `CZ-${(i % 5) + 2}B R/B #${noradId}`
-        : `FENGYUN-1C DEB ${String.fromCharCode(65 + (i % 26))} #${noradId}`;
-
-      const altKm = 400 + (i * 17) % 1600;
-      const incDeg = 50 + (i * 13) % 48;
-      const syn = createSyntheticTle(noradId, incDeg, altKm, 0.002 + (i % 10) * 0.001);
-
-      const params = computeOrbitalParams(syn.tle1, syn.tle2);
-
-      debrisList.push({
-        noradId,
-        name,
-        tle1: syn.tle1,
-        tle2: syn.tle2,
-        objectType,
-        altitude: params.altitude,
-        inclination: params.inclination,
-        eccentricity: params.eccentricity,
-        epoch: params.epoch ?? new Date().toISOString(),
-      });
-    }
-  }
-
-  logger.info({ totalDebris: debrisList.length }, "Debris & Rocket body catalog loaded");
-  return debrisList;
+export async function fetchDebris(fetchFn: typeof fetch = fetch): Promise<ParsedDebrisData[]> {
+  const result = await fetchAllCatalogs(fetchFn);
+  return result.debris;
 }

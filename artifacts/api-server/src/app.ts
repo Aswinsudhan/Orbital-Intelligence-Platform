@@ -3,6 +3,9 @@ import cors from "cors";
 import pinoHttp from "pino-http";
 import router from "./routes";
 import { logger } from "./lib/logger";
+import { requireAdminKey } from "./middlewares/auth";
+
+export { requireAdminKey };
 
 const app: Express = express();
 
@@ -112,31 +115,6 @@ const generalLimiter = createRateLimiter(200, 60 * 1000);
 
 // Stricter limit for admin endpoints: 10 per minute per IP
 const adminLimiter = createRateLimiter(10, 60 * 1000);
-
-// ---------------------------------------------------------------------------
-// Admin API Key Authentication Middleware
-// ---------------------------------------------------------------------------
-const ADMIN_SECRET = process.env.ADMIN_SECRET;
-
-export function requireAdminKey(req: Request, res: Response, next: NextFunction) {
-  // If no ADMIN_SECRET is configured in env, reject all admin calls to be safe
-  if (!ADMIN_SECRET) {
-    logger.error("ADMIN_SECRET env var not set — admin endpoint blocked");
-    res.status(503).json({
-      error: "Admin endpoints are disabled: ADMIN_SECRET environment variable is not configured.",
-    });
-    return;
-  }
-
-  const provided = req.headers["x-admin-key"] as string | undefined;
-  if (!provided || provided !== ADMIN_SECRET) {
-    logger.warn({ ip: req.ip }, "Unauthorized admin access attempt");
-    res.status(401).json({ error: "Unauthorized: valid X-Admin-Key header required." });
-    return;
-  }
-
-  next();
-}
 
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));

@@ -1,7 +1,14 @@
 import { Router } from "express";
-import { db, satellitesTable, debrisTable, dataRefreshesTable, congestionHistoryTable } from "@workspace/db";
-import { eq, sql, desc } from "drizzle-orm";
-import { performDataRefresh, getRefreshState, startScheduler, stopScheduler } from "../lib/data-service";
+import { db, satellitesTable, debrisTable, dataRefreshesTable } from "@workspace/db";
+import { eq, sql, desc, inArray } from "drizzle-orm";
+import {
+  performDataRefresh,
+  getRefreshState,
+  getTruthfulFeedStatuses,
+  startScheduler,
+  stopScheduler,
+} from "../lib/data-service";
+import { requireAdminKey } from "../middlewares/auth";
 
 const router = Router();
 
@@ -11,7 +18,12 @@ router.get("/last-update", async (req, res) => {
       db.select({ count: sql<number>`count(*)::int` }).from(satellitesTable),
       db.select({ count: sql<number>`count(*)::int` }).from(debrisTable).where(eq(debrisTable.objectType, "DEBRIS")),
       db.select({ count: sql<number>`count(*)::int` }).from(debrisTable).where(eq(debrisTable.objectType, "ROCKET BODY")),
-      db.select().from(dataRefreshesTable).where(eq(dataRefreshesTable.status, "success")).orderBy(desc(dataRefreshesTable.completedAt)).limit(1),
+      db
+        .select()
+        .from(dataRefreshesTable)
+        .where(inArray(dataRefreshesTable.status, ["success", "partial"]))
+        .orderBy(desc(dataRefreshesTable.completedAt))
+        .limit(1),
     ]);
 
     const state = getRefreshState();
@@ -29,7 +41,7 @@ router.get("/last-update", async (req, res) => {
   }
 });
 
-router.post("/admin/refresh", async (req, res) => {
+router.post("/admin/refresh", requireAdminKey, async (req, res) => {
   try {
     const state = getRefreshState();
     if (state.isRefreshing) {
@@ -58,20 +70,17 @@ router.get("/admin/status", async (req, res) => {
       .orderBy(desc(dataRefreshesTable.completedAt))
       .limit(1);
 
+    const lastSuccessAt = state.lastRefreshAt ?? lastRefresh?.completedAt ?? null;
+    const { dataSourceStatus, feedDetails } = getTruthfulFeedStatuses(new Date(), lastSuccessAt);
+
     res.json({
       schedulerRunning: state.schedulerRunning,
       isRefreshing: state.isRefreshing,
       schedulerIntervalMinutes: state.schedulerIntervalMinutes,
-      lastRefresh: state.lastRefreshAt?.toISOString() ?? lastRefresh?.completedAt?.toISOString() ?? null,
+      lastRefresh: lastSuccessAt ? lastSuccessAt.toISOString() : null,
       nextRefresh: state.nextRefreshAt?.toISOString() ?? null,
-      dataSourceStatus: {
-        celestrak_active: "connected",
-        celestrak_starlink: "connected",
-        celestrak_debris: "connected",
-        celestrak_rocket_bodies: "connected",
-        celestrak_gps: "connected",
-        celestrak_geo: "connected",
-      },
+      dataSourceStatus,
+      feedDetails,
       apiHealth: "ok",
     });
   } catch (err) {
@@ -80,7 +89,7 @@ router.get("/admin/status", async (req, res) => {
   }
 });
 
-router.post("/admin/scheduler/enable", (req, res) => {
+router.post("/admin/scheduler/enable", requireAdminKey, (req, res) => {
   const raw = req.body?.intervalMinutes;
   const intervalMinutes = Number(raw);
   if (!intervalMinutes || intervalMinutes < 5 || intervalMinutes > 1440) {
@@ -96,7 +105,7 @@ router.post("/admin/scheduler/enable", (req, res) => {
   });
 });
 
-router.post("/admin/scheduler/disable", (_req, res) => {
+router.post("/admin/scheduler/disable", requireAdminKey, (_req, res) => {
   stopScheduler();
   res.json({ success: true, message: "Auto-sync scheduler disabled" });
 });
