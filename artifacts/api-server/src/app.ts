@@ -4,6 +4,7 @@ import pinoHttp from "pino-http";
 import router from "./routes";
 import { logger } from "./lib/logger";
 import { requireAdminKey } from "./middlewares/auth";
+import { createRateLimiter } from "./middlewares/rate-limit";
 
 export { requireAdminKey };
 
@@ -84,43 +85,25 @@ app.use(
 );
 
 // ---------------------------------------------------------------------------
-// Simple in-memory rate limiter (no extra dependency)
+// Isolated in-memory rate limiters (general vs admin mutations)
 // ---------------------------------------------------------------------------
-const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
-
-function createRateLimiter(maxRequests: number, windowMs: number) {
-  return (req: Request, res: Response, next: NextFunction) => {
-    const key = req.ip ?? "unknown";
-    const now = Date.now();
-    const entry = rateLimitMap.get(key);
-
-    if (!entry || now > entry.resetAt) {
-      rateLimitMap.set(key, { count: 1, resetAt: now + windowMs });
-      return next();
-    }
-
-    entry.count++;
-    if (entry.count > maxRequests) {
-      res.setHeader("Retry-After", Math.ceil((entry.resetAt - now) / 1000).toString());
-      res.status(429).json({ error: "Too many requests. Please try again later." });
-      return;
-    }
-
-    next();
-  };
-}
-
-// General API rate limit: 200 requests per minute per IP
+// General API rate limit: 200 requests per minute per IP (supports 5s polling)
 const generalLimiter = createRateLimiter(200, 60 * 1000);
 
-// Stricter limit for admin endpoints: 10 per minute per IP
-const adminLimiter = createRateLimiter(10, 60 * 1000);
+// Strict limit for administrative mutation endpoints only: 10 per minute per IP
+const adminMutationLimiter = createRateLimiter(10, 60 * 1000);
 
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 
-// Apply rate limiters
-app.use("/api/admin", adminLimiter);
+// Apply mutation rate limiter only to non-read-only admin operations
+app.use("/api/admin", (req: Request, res: Response, next: NextFunction) => {
+  if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") {
+    next();
+    return;
+  }
+  adminMutationLimiter(req, res, next);
+});
 app.use("/api", generalLimiter);
 
 app.use("/api", router);

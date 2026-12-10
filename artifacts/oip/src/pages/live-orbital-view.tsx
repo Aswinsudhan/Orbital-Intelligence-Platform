@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState, useMemo, useCallback } from "react";
 import * as satellite from "satellite.js";
 import { customFetch } from "@workspace/api-client-react";
+import {
+  type TrackedObjectType,
+  type CategoryFilter,
+  normalizeTrackedObjectType,
+  matchesCategoryFilter,
+  getObjectTypeHexColor,
+  getObjectTypeBadgeClass,
+} from "@/lib/orbital-classification";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -31,7 +39,7 @@ interface TrackedObject {
   id: number;
   noradId: number;
   name: string;
-  objectType: "ACTIVE" | "DEBRIS" | "ROCKET BODY";
+  objectType: TrackedObjectType;
   orbitType: string;
   altitude: number | null;
   inclination: number | null;
@@ -70,8 +78,8 @@ export default function LiveOrbitalView() {
   const [selectedObject, setSelectedObject] = useState<TrackedObject | null>(null);
   const [selectedPos, setSelectedPos] = useState<CalculatedPosition | null>(null);
 
-  const [categoryFilter, setCategoryFilter] = useState<"ALL" | "ACTIVE" | "DEBRIS" | "ROCKET_BODY">("ALL");
-  const [orbitFilter, setOrbitFilter] = useState<"ALL" | "LEO" | "MEO" | "GEO">("ALL");
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("ALL");
+  const [orbitFilter, setOrbitFilter] = useState<"ALL" | "LEO" | "MEO" | "GEO" | "HEO">("ALL");
 
   const [lastDataUpdate, setLastDataUpdate] = useState<string>("");
   const [calculationTime, setCalculationTime] = useState<string>("");
@@ -86,9 +94,11 @@ export default function LiveOrbitalView() {
   // Statistics
   const stats = useMemo(() => {
     const active = objects.filter((o) => o.objectType === "ACTIVE").length;
+    const payload = objects.filter((o) => o.objectType === "PAYLOAD").length;
     const debris = objects.filter((o) => o.objectType === "DEBRIS").length;
     const rocket = objects.filter((o) => o.objectType === "ROCKET BODY").length;
-    return { total: objects.length, active, debris, rocket };
+    const unknown = objects.filter((o) => o.objectType === "UNKNOWN").length;
+    return { total: objects.length, active, payload, debris, rocket, unknown };
   }, [objects]);
 
   // 1. Fetch real TLE orbital data from backend APIs
@@ -116,8 +126,8 @@ export default function LiveOrbitalView() {
                 id: s.id ?? s.noradId,
                 noradId: s.noradId,
                 name: s.name,
-                objectType: "ACTIVE",
-                orbitType: s.orbitType || "LEO",
+                objectType: normalizeTrackedObjectType(s.objectType, "satellites"),
+                orbitType: s.orbitType || "UNKNOWN",
                 altitude: s.altitude,
                 inclination: s.inclination,
                 velocity: s.velocity,
@@ -147,15 +157,11 @@ export default function LiveOrbitalView() {
             try {
               const satrec = satellite.twoline2satrec(d.tle1, d.tle2);
               if (!satrec || satrec.error) continue;
-              const objectType = String(d.objectType ?? "DEBRIS")
-                .trim()
-                .toUpperCase()
-                .replace(/_/g, " ");
               combined.push({
                 id: d.id ?? d.noradId,
                 noradId: d.noradId,
                 name: d.name,
-                objectType: objectType === "ROCKET BODY" ? "ROCKET BODY" : "DEBRIS",
+                objectType: normalizeTrackedObjectType(d.objectType, "debris"),
                 orbitType: d.orbitType || "UNKNOWN",
                 altitude: d.altitude,
                 inclination: d.inclination,
@@ -355,29 +361,26 @@ export default function LiveOrbitalView() {
     pointsCollection.removeAll();
     pointPrimitiveMapRef.current.clear();
 
-    const activeColor = Cesium.Color.fromCssColorString("#00f0ff");
-    const debrisColor = Cesium.Color.fromCssColorString("#f97316");
-    const rocketColor = Cesium.Color.fromCssColorString("#ec4899");
     const selectedColor = Cesium.Color.fromCssColorString("#ffffff");
 
     const now = new Date();
     const gmst = satellite.gstime(now);
 
-    // In Eco Mode, limit maximum debris rendered to preserve mobile battery
+    // In Eco Mode, limit maximum debris/unknown rendered to preserve mobile battery
     let renderedDebrisCount = 0;
     const maxDebrisInEco = 400;
 
     objects.forEach((obj) => {
       if (!obj.satrec) return;
 
-      if (categoryFilter !== "ALL" && obj.objectType !== categoryFilter.replace("_", " ")) {
+      if (!matchesCategoryFilter(obj.objectType, categoryFilter)) {
         return;
       }
       if (orbitFilter !== "ALL" && obj.orbitType !== orbitFilter) {
         return;
       }
 
-      if (ecoMode && obj.objectType === "DEBRIS") {
+      if (ecoMode && (obj.objectType === "DEBRIS" || obj.objectType === "UNKNOWN")) {
         if (renderedDebrisCount >= maxDebrisInEco && selectedObject?.noradId !== obj.noradId) {
           return;
         }
@@ -398,14 +401,12 @@ export default function LiveOrbitalView() {
         const cartesian = Cesium.Cartesian3.fromDegrees(lonDeg, latDeg, heightMeters);
         const isSelected = selectedObject?.noradId === obj.noradId;
 
-        let color = activeColor;
-        if (obj.objectType === "DEBRIS") color = debrisColor;
-        else if (obj.objectType === "ROCKET BODY") color = rocketColor;
+        const color = Cesium.Color.fromCssColorString(getObjectTypeHexColor(obj.objectType));
 
         const point = pointsCollection.add({
           position: cartesian,
           color: isSelected ? selectedColor : color,
-          pixelSize: isSelected ? 12 : (obj.objectType === "ACTIVE" ? 7 : 5),
+          pixelSize: isSelected ? 12 : (obj.objectType === "ACTIVE" || obj.objectType === "PAYLOAD" ? 7 : 5),
           outlineColor: isSelected ? color : Cesium.Color.BLACK,
           outlineWidth: isSelected ? 2 : 1,
           id: obj,
@@ -521,9 +522,7 @@ export default function LiveOrbitalView() {
     }
 
     if (pathCartesians.length > 2) {
-      let pathColor = Cesium.Color.fromCssColorString("#00f0ff");
-      if (selectedObject.objectType === "DEBRIS") pathColor = Cesium.Color.fromCssColorString("#f97316");
-      else if (selectedObject.objectType === "ROCKET BODY") pathColor = Cesium.Color.fromCssColorString("#ec4899");
+      const pathColor = Cesium.Color.fromCssColorString(getObjectTypeHexColor(selectedObject.objectType));
 
       pathEntityRef.current = viewer.entities.add({
         polyline: {
@@ -695,6 +694,14 @@ export default function LiveOrbitalView() {
             </span>
           </div>
           <div className="px-2 sm:px-3 text-center">
+            <span className="text-emerald-400 flex items-center justify-center gap-1 text-[9px] uppercase">
+              Payload
+            </span>
+            <span className="text-sm sm:text-base font-bold text-emerald-400">
+              {loading ? <Skeleton className="h-4 w-8 mx-auto" /> : stats.payload.toLocaleString()}
+            </span>
+          </div>
+          <div className="px-2 sm:px-3 text-center">
             <span className="text-orange-400 flex items-center justify-center gap-1 text-[9px] uppercase">
               <Trash2 className="w-2.5 h-2.5" /> Debris
             </span>
@@ -708,6 +715,14 @@ export default function LiveOrbitalView() {
             </span>
             <span className="text-sm sm:text-base font-bold text-pink-400">
               {loading ? <Skeleton className="h-4 w-8 mx-auto" /> : stats.rocket.toLocaleString()}
+            </span>
+          </div>
+          <div className="px-2 sm:px-3 text-center">
+            <span className="text-slate-300 flex items-center justify-center gap-1 text-[9px] uppercase">
+              Unknown
+            </span>
+            <span className="text-sm sm:text-base font-bold text-slate-300">
+              {loading ? <Skeleton className="h-4 w-8 mx-auto" /> : stats.unknown.toLocaleString()}
             </span>
           </div>
         </div>
@@ -783,10 +798,7 @@ export default function LiveOrbitalView() {
                     <span className="font-semibold text-slate-100 group-hover:text-cyan-400">{res.name}</span>
                     <span className="text-[10px] text-slate-400">NORAD #{res.noradId} • {res.orbitType}</span>
                   </div>
-                  <Badge variant="outline" className={`text-[9px] ${
-                    res.objectType === "ACTIVE" ? "border-cyan-500 text-cyan-400" :
-                    res.objectType === "DEBRIS" ? "border-orange-500 text-orange-400" : "border-pink-500 text-pink-400"
-                  }`}>
+                  <Badge variant="outline" className={`text-[9px] ${getObjectTypeBadgeClass(res.objectType)}`}>
                     {res.objectType}
                   </Badge>
                 </button>
@@ -830,6 +842,12 @@ export default function LiveOrbitalView() {
               Active Only
             </button>
             <button
+              onClick={() => setCategoryFilter("PAYLOAD")}
+              className={`py-1.5 px-2 rounded-lg text-[11px] font-medium transition-all min-h-[36px] ${categoryFilter === "PAYLOAD" ? "bg-emerald-950 border border-emerald-500/60 text-emerald-300" : "bg-slate-800/50 text-slate-400 hover:bg-slate-800"}`}
+            >
+              Payloads
+            </button>
+            <button
               onClick={() => setCategoryFilter("DEBRIS")}
               className={`py-1.5 px-2 rounded-lg text-[11px] font-medium transition-all min-h-[36px] ${categoryFilter === "DEBRIS" ? "bg-orange-950 border border-orange-500/60 text-orange-300" : "bg-slate-800/50 text-slate-400 hover:bg-slate-800"}`}
             >
@@ -841,13 +859,19 @@ export default function LiveOrbitalView() {
             >
               Rocket Bodies
             </button>
+            <button
+              onClick={() => setCategoryFilter("UNKNOWN")}
+              className={`py-1.5 px-2 rounded-lg text-[11px] font-medium transition-all min-h-[36px] ${categoryFilter === "UNKNOWN" ? "bg-slate-700 border border-slate-400/60 text-slate-100" : "bg-slate-800/50 text-slate-400 hover:bg-slate-800"}`}
+            >
+              Unknown
+            </button>
           </div>
 
           {/* Orbit Classification Filter */}
           <div className="pt-1 border-t border-slate-800/60 flex items-center justify-between gap-1">
             <span className="text-[10px] text-slate-400 uppercase">Orbit:</span>
             <div className="flex gap-1">
-              {(["ALL", "LEO", "MEO", "GEO"] as const).map((orb) => (
+              {(["ALL", "LEO", "MEO", "GEO", "HEO"] as const).map((orb) => (
                 <button
                   key={orb}
                   onClick={() => setOrbitFilter(orb)}
@@ -977,10 +1001,7 @@ export default function LiveOrbitalView() {
                     <span className="font-semibold text-slate-100 text-xs">{res.name}</span>
                     <span className="text-[10px] text-slate-400">NORAD #{res.noradId} • {res.orbitType}</span>
                   </div>
-                  <Badge variant="outline" className={`text-[9px] ${
-                    res.objectType === "ACTIVE" ? "border-cyan-500 text-cyan-400" :
-                    res.objectType === "DEBRIS" ? "border-orange-500 text-orange-400" : "border-pink-500 text-pink-400"
-                  }`}>
+                  <Badge variant="outline" className={`text-[9px] ${getObjectTypeBadgeClass(res.objectType)}`}>
                     {res.objectType}
                   </Badge>
                 </button>
@@ -1018,6 +1039,12 @@ export default function LiveOrbitalView() {
               Active Satellites
             </button>
             <button
+              onClick={() => { setCategoryFilter("PAYLOAD"); setMobileFilterOpen(false); }}
+              className={`py-2 px-2 rounded-xl text-xs font-medium transition-all min-h-[44px] ${categoryFilter === "PAYLOAD" ? "bg-emerald-950 border border-emerald-500 text-emerald-300" : "bg-slate-800/60 text-slate-300"}`}
+            >
+              Payloads
+            </button>
+            <button
               onClick={() => { setCategoryFilter("DEBRIS"); setMobileFilterOpen(false); }}
               className={`py-2 px-2 rounded-xl text-xs font-medium transition-all min-h-[44px] ${categoryFilter === "DEBRIS" ? "bg-orange-950 border border-orange-500 text-orange-300" : "bg-slate-800/60 text-slate-300"}`}
             >
@@ -1029,12 +1056,18 @@ export default function LiveOrbitalView() {
             >
               Rocket Bodies
             </button>
+            <button
+              onClick={() => { setCategoryFilter("UNKNOWN"); setMobileFilterOpen(false); }}
+              className={`py-2 px-2 rounded-xl text-xs font-medium transition-all min-h-[44px] ${categoryFilter === "UNKNOWN" ? "bg-slate-700 border border-slate-400 text-slate-100" : "bg-slate-800/60 text-slate-300"}`}
+            >
+              Unknown
+            </button>
           </div>
 
           <div className="pt-2.5 mt-2 border-t border-slate-800 flex items-center justify-between">
             <span className="text-[10px] text-slate-400 uppercase">Orbit Band:</span>
             <div className="flex gap-1.5">
-              {(["ALL", "LEO", "MEO", "GEO"] as const).map((orb) => (
+              {(["ALL", "LEO", "MEO", "GEO", "HEO"] as const).map((orb) => (
                 <button
                   key={orb}
                   onClick={() => { setOrbitFilter(orb); setMobileFilterOpen(false); }}
@@ -1060,10 +1093,7 @@ export default function LiveOrbitalView() {
                 <h2 className="text-sm sm:text-base font-bold text-slate-100 tracking-wide truncate max-w-[200px] sm:max-w-none">
                   {selectedObject.name}
                 </h2>
-                <Badge variant="outline" className={`text-[9px] ${
-                  selectedObject.objectType === "ACTIVE" ? "border-cyan-500 text-cyan-400 bg-cyan-950/40" :
-                  selectedObject.objectType === "DEBRIS" ? "border-orange-500 text-orange-400 bg-orange-950/40" : "border-pink-500 text-pink-400 bg-pink-950/40"
-                }`}>
+                <Badge variant="outline" className={`text-[9px] ${getObjectTypeBadgeClass(selectedObject.objectType)}`}>
                   {selectedObject.objectType}
                 </Badge>
               </div>
@@ -1134,8 +1164,10 @@ export default function LiveOrbitalView() {
       {/* Bottom Map Legend (Desktop only) */}
       <div className="absolute bottom-4 left-4 z-20 hidden md:flex items-center gap-4 bg-slate-900/80 backdrop-blur-md border border-slate-800 px-3 py-1.5 rounded-lg text-[11px] font-mono text-slate-400">
         <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-cyan-400 inline-block shadow-[0_0_8px_#00f0ff]"></span> Active</span>
+        <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-emerald-500 inline-block shadow-[0_0_8px_#22c55e]"></span> Payload</span>
         <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-orange-500 inline-block shadow-[0_0_8px_#f97316]"></span> Debris</span>
         <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-pink-500 inline-block shadow-[0_0_8px_#ec4899]"></span> Rocket Body</span>
+        <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-slate-400 inline-block shadow-[0_0_8px_#94a3b8]"></span> Unknown</span>
       </div>
 
     </div>

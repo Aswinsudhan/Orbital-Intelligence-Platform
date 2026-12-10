@@ -29,6 +29,7 @@ import {
   executeRefreshPipeline,
 } from "../lib/refresh-pipeline";
 import { requireAdminKey } from "../middlewares/auth";
+import { createRateLimiter } from "../middlewares/rate-limit";
 
 const VALLADO_5_TLE1 = "1 00005U 58002B   00179.78495062  .00000023  00000-0  28098-4 0  4753";
 const VALLADO_5_TLE2 = "2 00005  34.2682 348.7242 1859667 331.7664  19.3264 10.82419157413667";
@@ -428,4 +429,109 @@ test("deriveOrbitalGeometry computes consistent Keplerian geometry for ISS", () 
   assert.ok(geom.apogeeKm > 405 && geom.apogeeKm < 445);
   assert.ok(geom.periodMinutes > 91 && geom.periodMinutes < 95);
   assert.equal(path.basename("celestrak.ts"), "celestrak.ts");
+});
+
+test("Phase 1.1: Admin status polling does not exhaust mutation rate limit while POST mutations remain rate-limited", async () => {
+  const prevDbUrl = process.env.DATABASE_URL;
+  const prevSecret = process.env.ADMIN_SECRET;
+  if (!process.env.DATABASE_URL) {
+    process.env.DATABASE_URL = "postgres://test:test@127.0.0.1:5432/oip_test";
+  }
+  process.env.ADMIN_SECRET = "phase1-1-rate-limit-secret";
+
+  // 1. Isolated limiter check with read-only GET + authenticated POST
+  const general = createRateLimiter(200, 60_000);
+  const adminMutation = createRateLimiter(10, 60_000);
+  const mockApp = express();
+  mockApp.use(express.json());
+  mockApp.use("/api/admin", (req, res, next) => {
+    if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") {
+      next();
+      return;
+    }
+    adminMutation(req, res, next);
+  });
+  mockApp.use("/api", general);
+  mockApp.get("/api/admin/status", (_req, res) => res.json({ apiHealth: "ok" }));
+  mockApp.post("/api/admin/scheduler/enable", requireAdminKey, (_req, res) => res.json({ success: true }));
+
+  const mockServer = mockApp.listen(0);
+  const mockAddr = mockServer.address();
+  assert.ok(mockAddr && typeof mockAddr !== "string");
+  const mockBase = `http://127.0.0.1:${mockAddr.port}`;
+
+  try {
+    // 25 repeated GET /api/admin/status calls must all return 200 (never 429)
+    for (let i = 0; i < 25; i++) {
+      const res = await fetch(`${mockBase}/api/admin/status`);
+      assert.equal(res.status, 200, `GET status #${i + 1} should not be rate limited`);
+    }
+
+    // Missing/wrong keys must still be rejected with 401
+    const unauth = await fetch(`${mockBase}/api/admin/scheduler/enable`, { method: "POST" });
+    assert.equal(unauth.status, 401);
+    const wrongKey = await fetch(`${mockBase}/api/admin/scheduler/enable`, {
+      method: "POST",
+      headers: { "X-Admin-Key": "bad" },
+    });
+    assert.equal(wrongKey.status, 401);
+
+    // Remaining 8 calls out of 10 mutation budget succeed with valid key
+    for (let i = 0; i < 8; i++) {
+      const ok = await fetch(`${mockBase}/api/admin/scheduler/enable`, {
+        method: "POST",
+        headers: { "X-Admin-Key": "phase1-1-rate-limit-secret" },
+      });
+      assert.equal(ok.status, 200);
+    }
+
+    // 11th mutation within window must return 429 with Retry-After
+    const throttled = await fetch(`${mockBase}/api/admin/scheduler/enable`, {
+      method: "POST",
+      headers: { "X-Admin-Key": "phase1-1-rate-limit-secret" },
+    });
+    assert.equal(throttled.status, 429);
+    assert.ok(throttled.headers.get("retry-after"));
+
+    // GET /api/admin/status must still succeed even when mutation bucket is exhausted
+    const getAfterMutationLimit = await fetch(`${mockBase}/api/admin/status`);
+    assert.equal(getAfterMutationLimit.status, 200);
+  } finally {
+    mockServer.close();
+  }
+
+  // 2. Real app.ts middleware stack check
+  const { default: realApp } = await import("../app");
+  const realServer = realApp.listen(0);
+  const realAddr = realServer.address();
+  assert.ok(realAddr && typeof realAddr !== "string");
+  const realBase = `http://127.0.0.1:${realAddr.port}`;
+
+  try {
+    // 15 GET /api/admin/status calls must never return 429 (they reach the handler)
+    for (let i = 0; i < 15; i++) {
+      const r = await fetch(`${realBase}/api/admin/status`);
+      assert.notEqual(r.status, 429, `Real app GET status #${i + 1} hit 429`);
+    }
+
+    // Mutation budget is untouched: valid POSTs succeed until limit 10, then 429 on 11th
+    for (let i = 0; i < 10; i++) {
+      const r = await fetch(`${realBase}/api/admin/scheduler/disable`, {
+        method: "POST",
+        headers: { "X-Admin-Key": "phase1-1-rate-limit-secret" },
+      });
+      assert.equal(r.status, 200, `Expected 200 on real app POST #${i + 1}`);
+    }
+    const r11 = await fetch(`${realBase}/api/admin/scheduler/disable`, {
+      method: "POST",
+      headers: { "X-Admin-Key": "phase1-1-rate-limit-secret" },
+    });
+    assert.equal(r11.status, 429);
+  } finally {
+    if (prevSecret === undefined) delete process.env.ADMIN_SECRET;
+    else process.env.ADMIN_SECRET = prevSecret;
+    if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = prevDbUrl;
+    realServer.close();
+  }
 });
