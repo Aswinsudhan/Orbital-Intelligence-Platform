@@ -128,8 +128,57 @@ export const DEBRIS_GROUPS = [
   "last-30-days",
 ] as const;
 
+export type CelestrakQueryParam = "GROUP" | "INTDES";
+export type CelestrakFormat = "json" | "3le";
+
+export interface CelestrakFeedSpec {
+  id: string;
+  feedKey: string;
+  queryParam: CelestrakQueryParam;
+  queryValue: string;
+  timeoutMs: number;
+  category: "satellite" | "debris";
+}
+
+/**
+ * Authoritative CelesTrak GP feed definitions:
+ * - "1999-025" is Fengyun-1C's international designator, so gp.php requires INTDES=1999-025 (GROUP=1999-025 returns HTTP 200 error text).
+ * - "last-30-days" (Last 30 Days' Launches) is a supported CelesTrak GROUP carrying newly cataloged 6-digit NORAD IDs (>=100000),
+ *   so it must be requested as OMM JSON (FORMAT=json); FORMAT=3le returns HTTP 404 "No GP data found" for 6-digit objects.
+ */
+export const CELESTRAK_FEEDS: readonly CelestrakFeedSpec[] = [
+  { id: "stations", feedKey: "celestrak_stations", queryParam: "GROUP", queryValue: "stations", timeoutMs: 15000, category: "satellite" },
+  { id: "visual", feedKey: "celestrak_visual", queryParam: "GROUP", queryValue: "visual", timeoutMs: 15000, category: "satellite" },
+  { id: "active", feedKey: "celestrak_active", queryParam: "GROUP", queryValue: "active", timeoutMs: 45000, category: "satellite" },
+  { id: "1999-025", feedKey: "celestrak_1999_025", queryParam: "INTDES", queryValue: "1999-025", timeoutMs: 20000, category: "debris" },
+  { id: "iridium-33-debris", feedKey: "celestrak_iridium_33_debris", queryParam: "GROUP", queryValue: "iridium-33-debris", timeoutMs: 20000, category: "debris" },
+  { id: "cosmos-2251-debris", feedKey: "celestrak_cosmos_2251_debris", queryParam: "GROUP", queryValue: "cosmos-2251-debris", timeoutMs: 20000, category: "debris" },
+  { id: "analyst", feedKey: "celestrak_analyst", queryParam: "GROUP", queryValue: "analyst", timeoutMs: 20000, category: "debris" },
+  { id: "last-30-days", feedKey: "celestrak_last_30_days", queryParam: "GROUP", queryValue: "last-30-days", timeoutMs: 20000, category: "debris" },
+];
+
+const CELESTRAK_FEED_BY_ID = new Map<string, CelestrakFeedSpec>(
+  CELESTRAK_FEEDS.map((spec) => [spec.id.toLowerCase(), spec]),
+);
+
 export function feedKeyForGroup(group: string): string {
   return `celestrak_${group.replace(/-/g, "_")}`;
+}
+
+export function resolveCelestrakFeed(feedId: string): CelestrakFeedSpec | null {
+  if (typeof feedId !== "string") return null;
+  const normalized = feedId.trim().toLowerCase();
+  if (!normalized) return null;
+  return CELESTRAK_FEED_BY_ID.get(normalized) ?? null;
+}
+
+export function buildCelestrakFeedUrl(
+  feedId: string,
+  format: CelestrakFormat = "json",
+): string | null {
+  const spec = resolveCelestrakFeed(feedId);
+  if (!spec) return null;
+  return `${CELESTRAK_API_BASE}?${spec.queryParam}=${encodeURIComponent(spec.queryValue)}&FORMAT=${encodeURIComponent(format)}`;
 }
 
 /**
@@ -433,13 +482,57 @@ function isRetryableHttpStatus(status: number): boolean {
   return status >= 500 && status <= 599;
 }
 
+function detectHttp200ProviderError(rawText: string, expectedFormat: CelestrakFormat): string | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return `Empty HTTP 200 response from CelesTrak ${expectedFormat.toUpperCase()} feed`;
+  }
+
+  const singleLine = trimmed.replace(/\s+/g, " ");
+  if (
+    /^(invalid query|no gp data found|error\b|not found|access denied|forbidden|rate limit|too many requests)/i.test(
+      singleLine,
+    )
+  ) {
+    return truncateDiagnosticText(`Provider error in HTTP 200 response: ${singleLine}`);
+  }
+
+  if (trimmed.startsWith("<")) {
+    return truncateDiagnosticText(`Provider HTML error in HTTP 200 response: ${singleLine}`);
+  }
+
+  if (expectedFormat === "json" && !trimmed.startsWith("[") && !trimmed.startsWith("{")) {
+    return truncateDiagnosticText(`Unexpected non-JSON HTTP 200 response: ${singleLine}`);
+  }
+
+  return null;
+}
+
 async function fetchGroupJsonAttempt(
   group: string,
   timeoutMs: number,
   fetchFn: typeof fetch,
 ): Promise<{ ok: boolean; items: CelestrakGpItem[]; error?: string; retryable: boolean; httpStatus?: number }> {
-  const feedKey = feedKeyForGroup(group);
-  const url = `${CELESTRAK_API_BASE}?GROUP=${encodeURIComponent(group)}&FORMAT=json`;
+  const feedSpec = resolveCelestrakFeed(group);
+  const url = feedSpec ? buildCelestrakFeedUrl(feedSpec.id, "json") : null;
+  if (!feedSpec || !url) {
+    const error = `Unsupported or invalid CelesTrak feed identifier: ${truncateDiagnosticText(String(group), 64)}`;
+    logger.error(
+      {
+        group: String(group),
+        feedKey: feedKeyForGroup(String(group || "invalid")),
+        format: "JSON",
+        failureKind: "invalid_feed_identifier",
+        errorName: "InvalidFeedError",
+        causeCode: null,
+        causeMessage: error,
+      },
+      "Rejected unsupported or invalid CelesTrak feed identifier",
+    );
+    return { ok: false, items: [], error, retryable: false };
+  }
+
+  const feedKey = feedSpec.feedKey;
   const sanitizedUrl = sanitizeRequestUrl(url);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -455,7 +548,7 @@ async function fetchGroupJsonAttempt(
     const diag = extractFetchErrorDiagnostics(err, "JSON fetch failed");
     logger.error(
       {
-        group,
+        group: feedSpec.id,
         feedKey,
         format: "JSON",
         url: sanitizedUrl,
@@ -477,7 +570,7 @@ async function fetchGroupJsonAttempt(
       const error = `JSON feed HTTP ${resp.status}`;
       logger.error(
         {
-          group,
+          group: feedSpec.id,
           feedKey,
           format: "JSON",
           url: sanitizedUrl,
@@ -499,15 +592,35 @@ async function fetchGroupJsonAttempt(
       };
     }
 
+    const rawText = await resp.text();
+    const providerError = detectHttp200ProviderError(rawText, "json");
+    if (providerError) {
+      logger.error(
+        {
+          group: feedSpec.id,
+          feedKey,
+          format: "JSON",
+          url: sanitizedUrl,
+          failureKind: "provider_error",
+          httpStatus: resp.status,
+          errorName: "ProviderError",
+          causeCode: null,
+          causeMessage: providerError,
+        },
+        "CelesTrak JSON feed returned provider error text with HTTP 200",
+      );
+      return { ok: false, items: [], error: providerError, retryable: false, httpStatus: resp.status };
+    }
+
     let data: unknown;
     try {
-      data = await resp.json();
+      data = JSON.parse(rawText);
     } catch (parseErr) {
       const diag = extractFetchErrorDiagnostics(parseErr, "Invalid JSON payload");
       const error = truncateDiagnosticText(`JSON parse error: ${diag.summary}`);
       logger.error(
         {
-          group,
+          group: feedSpec.id,
           feedKey,
           format: "JSON",
           url: sanitizedUrl,
@@ -524,7 +637,7 @@ async function fetchGroupJsonAttempt(
       const error = "JSON feed returned non-array payload";
       logger.error(
         {
-          group,
+          group: feedSpec.id,
           feedKey,
           format: "JSON",
           url: sanitizedUrl,
@@ -570,8 +683,26 @@ async function fetchGroup3leAttempt(
   timeoutMs: number,
   fetchFn: typeof fetch,
 ): Promise<{ ok: boolean; entries: Map<number, ThreeLeEntry>; rejectedCount: number; error?: string; retryable: boolean }> {
-  const feedKey = feedKeyForGroup(group);
-  const url = `${CELESTRAK_API_BASE}?GROUP=${encodeURIComponent(group)}&FORMAT=3le`;
+  const feedSpec = resolveCelestrakFeed(group);
+  const url = feedSpec ? buildCelestrakFeedUrl(feedSpec.id, "3le") : null;
+  if (!feedSpec || !url) {
+    const error = `Unsupported or invalid CelesTrak feed identifier: ${truncateDiagnosticText(String(group), 64)}`;
+    logger.error(
+      {
+        group: String(group),
+        feedKey: feedKeyForGroup(String(group || "invalid")),
+        format: "3LE",
+        failureKind: "invalid_feed_identifier",
+        errorName: "InvalidFeedError",
+        causeCode: null,
+        causeMessage: error,
+      },
+      "Rejected unsupported or invalid CelesTrak feed identifier",
+    );
+    return { ok: false, entries: new Map(), rejectedCount: 0, error, retryable: false };
+  }
+
+  const feedKey = feedSpec.feedKey;
   const sanitizedUrl = sanitizeRequestUrl(url);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -585,7 +716,7 @@ async function fetchGroup3leAttempt(
       const error = `3LE feed HTTP ${resp.status}`;
       logger.error(
         {
-          group,
+          group: feedSpec.id,
           feedKey,
           format: "3LE",
           url: sanitizedUrl,
@@ -607,7 +738,31 @@ async function fetchGroup3leAttempt(
       };
     }
     const text = await resp.text();
-    const parsed = parseThreeLeCatalog(text, group);
+    const providerError = detectHttp200ProviderError(text, "3le");
+    if (providerError) {
+      logger.error(
+        {
+          group: feedSpec.id,
+          feedKey,
+          format: "3LE",
+          url: sanitizedUrl,
+          failureKind: "provider_error",
+          httpStatus: resp.status,
+          errorName: "ProviderError",
+          causeCode: null,
+          causeMessage: providerError,
+        },
+        "CelesTrak 3LE feed returned provider error text with HTTP 200",
+      );
+      return {
+        ok: false,
+        entries: new Map(),
+        rejectedCount: 0,
+        error: providerError,
+        retryable: false,
+      };
+    }
+    const parsed = parseThreeLeCatalog(text, feedSpec.id);
     return {
       ok: true,
       entries: parsed.entries,
@@ -618,7 +773,7 @@ async function fetchGroup3leAttempt(
     const diag = extractFetchErrorDiagnostics(err, "3LE fetch failed");
     logger.error(
       {
-        group,
+        group: feedSpec.id,
         feedKey,
         format: "3LE",
         url: sanitizedUrl,
@@ -664,7 +819,12 @@ export async function fetchGroup3le(
   return { ok: false, entries: new Map(), rejectedCount: 0, error: "3LE fetch failed" };
 }
 
-async function fetchCelestrakGroupBoth(
+/**
+ * Fetch a single CelesTrak dataset once per cycle in CCSDS OMM JSON format.
+ * Avoids duplicate JSON + 3LE downloads that violate CelesTrak's usage policy
+ * and fail with HTTP 404 for 6-digit catalog IDs (>= 100000).
+ */
+async function fetchCelestrakFeedJsonOnly(
   group: string,
   timeoutMs: number,
   fetchFn: typeof fetch = fetch,
@@ -675,33 +835,17 @@ async function fetchCelestrakGroupBoth(
     retryBaseDelayMs: options.retryBaseDelayMs,
   };
 
-  let jsonRes: { ok: boolean; items: CelestrakGpItem[]; error?: string };
-  let threeLeRes: { ok: boolean; entries: Map<number, ThreeLeEntry>; rejectedCount: number; error?: string };
-
-  if (options.sequentialFormats) {
-    jsonRes = await fetchGroupJson(group, timeoutMs, fetchFn, retryOpts);
-    await sleepMs(Math.min(250, options.interGroupDelayMs ?? 150));
-    threeLeRes = await fetchGroup3le(group, timeoutMs, fetchFn, retryOpts);
-  } else {
-    [jsonRes, threeLeRes] = await Promise.all([
-      fetchGroupJson(group, timeoutMs, fetchFn, retryOpts),
-      fetchGroup3le(group, timeoutMs, fetchFn, retryOpts),
-    ]);
-  }
-
-  const errors: string[] = [];
-  if (!jsonRes.ok && jsonRes.error) errors.push(jsonRes.error);
-  if (!threeLeRes.ok && threeLeRes.error) errors.push(threeLeRes.error);
+  const jsonRes = await fetchGroupJson(group, timeoutMs, fetchFn, retryOpts);
 
   return {
     group,
     feedKey: feedKeyForGroup(group),
     jsonItems: jsonRes.items,
-    threeLeMap: threeLeRes.entries,
+    threeLeMap: new Map(),
     jsonOk: jsonRes.ok,
-    threeLeOk: threeLeRes.ok,
-    rejectedDuringParse: threeLeRes.rejectedCount,
-    errorMessage: errors.length > 0 ? errors.join("; ") : undefined,
+    threeLeOk: false,
+    rejectedDuringParse: 0,
+    errorMessage: !jsonRes.ok ? jsonRes.error : undefined,
   };
 }
 
@@ -927,7 +1071,13 @@ export async function fetchAllCatalogs(
     SATELLITE_GROUPS,
     options.concurrency,
     options.interGroupDelayMs ?? 0,
-    (group) => fetchCelestrakGroupBoth(group, satTimeouts[group] ?? 20000, fetchFn, options),
+    (group) =>
+      fetchCelestrakFeedJsonOnly(
+        group,
+        resolveCelestrakFeed(group)?.timeoutMs ?? satTimeouts[group] ?? 20000,
+        fetchFn,
+        options,
+      ),
   );
 
   for (const outcome of satOutcomes) {
@@ -1040,7 +1190,7 @@ export async function fetchAllCatalogs(
     const anyFeedSucceeded = outcome.jsonOk || outcome.threeLeOk;
     let status: FeedConnectionState = "unavailable";
     if (anyFeedSucceeded) {
-      if (accepted === 0 && rejected === 0) {
+      if (accepted === 0 && rejected === 0 && outcome.jsonItems.length === 0 && outcome.threeLeMap.size === 0) {
         status = "unavailable";
       } else if (accepted > 0 && staleCount === accepted) {
         status = "stale";
@@ -1056,7 +1206,7 @@ export async function fetchAllCatalogs(
       group: outcome.group,
       status,
       lastAttemptAt: referenceUtc.toISOString(),
-      lastSuccessAt: anyFeedSucceeded && accepted > 0 ? referenceUtc.toISOString() : null,
+      lastSuccessAt: status !== "unavailable" ? referenceUtc.toISOString() : null,
       recordCount: accepted,
       rejectedCount: rejected,
       staleCount,
@@ -1072,7 +1222,13 @@ export async function fetchAllCatalogs(
     DEBRIS_GROUPS,
     options.concurrency,
     options.interGroupDelayMs ?? 0,
-    (group) => fetchCelestrakGroupBoth(group, 20000, fetchFn, options),
+    (group) =>
+      fetchCelestrakFeedJsonOnly(
+        group,
+        resolveCelestrakFeed(group)?.timeoutMs ?? 20000,
+        fetchFn,
+        options,
+      ),
   );
 
   for (const outcome of debrisOutcomes) {
@@ -1165,7 +1321,7 @@ export async function fetchAllCatalogs(
       group: outcome.group,
       status,
       lastAttemptAt: referenceUtc.toISOString(),
-      lastSuccessAt: anyFeedSucceeded ? referenceUtc.toISOString() : null,
+      lastSuccessAt: status !== "unavailable" ? referenceUtc.toISOString() : null,
       recordCount: accepted,
       rejectedCount: rejected,
       staleCount,

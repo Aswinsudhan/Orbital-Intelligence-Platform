@@ -53,13 +53,13 @@ const VALID_ALPHA5_DEBRIS = {
   MEAN_MOTION_DDOT: 0,
 };
 
-test("fetchAllCatalogs respects sequential concurrency=1 and sequentialFormats=true", async () => {
+test("fetchAllCatalogs respects sequential concurrency=1 and issues one JSON request per dataset", async () => {
   let active = 0;
   let maxActive = 0;
-  let calls = 0;
+  const requestedUrls: string[] = [];
 
   const trackedFetch: typeof fetch = async (input) => {
-    calls++;
+    requestedUrls.push(String(input));
     active++;
     maxActive = Math.max(maxActive, active);
     await new Promise((r) => setTimeout(r, 5));
@@ -69,10 +69,7 @@ test("fetchAllCatalogs respects sequential concurrency=1 and sequentialFormats=t
     if (url.includes("GROUP=stations") && url.includes("FORMAT=json")) {
       return new Response(JSON.stringify([VALID_OMM_STATION]), { status: 200 });
     }
-    if (url.includes("FORMAT=json")) {
-      return new Response("[]", { status: 200 });
-    }
-    return new Response("", { status: 200 });
+    return new Response("[]", { status: 200 });
   };
 
   const result = await fetchAllCatalogs(trackedFetch, new Date("2026-12-11T00:00:00Z"), {
@@ -82,7 +79,9 @@ test("fetchAllCatalogs respects sequential concurrency=1 and sequentialFormats=t
     maxRetries: 0,
   });
 
-  assert.equal(calls, 16);
+  assert.equal(requestedUrls.length, 8, "Each of the 8 datasets must be downloaded once");
+  assert.equal(new Set(requestedUrls).size, 8, "No duplicate dataset URLs per cycle");
+  assert.equal(requestedUrls.some((u) => u.includes("FORMAT=3le")), false);
   assert.equal(maxActive, 1, "Sequential worker config must never run >1 concurrent fetch");
   assert.equal(result.satellites.length, 1);
 });
@@ -192,17 +191,35 @@ test("withPgAdvisoryLock pins one session client, skips when busy, and always un
   assert.equal(busyReleases, 1);
 });
 
-test("runWorkerIngestion executes dry-run with Alpha-5 IDs cleanly and prepares historical records without DB", async () => {
+test("runWorkerIngestion executes dry-run with Alpha-5, six-digit, and nine-digit catalog IDs cleanly without DB", async () => {
   const prevDbUrl = process.env.DATABASE_URL;
   delete process.env.DATABASE_URL;
 
+  const sixDigitLaunchObj = {
+    ...VALID_OMM_STATION,
+    OBJECT_NAME: "TANLUOZHE-1 OBJECT A",
+    OBJECT_ID: "2026-254A",
+    NORAD_CAT_ID: 101330,
+    OBJECT_TYPE: undefined,
+  };
+
+  const nineDigitDebrisObj = {
+    ...VALID_OMM_STATION,
+    OBJECT_NAME: "FUTURE-DEB",
+    OBJECT_ID: "2026-255B",
+    NORAD_CAT_ID: 999999999,
+    OBJECT_TYPE: "DEBRIS",
+  };
+
   try {
+    const requestedUrls: string[] = [];
     const mockFetch: typeof fetch = async (input) => {
       const url = String(input);
+      requestedUrls.push(url);
       if (url.includes("GROUP=stations") && url.includes("FORMAT=json")) {
         return new Response(JSON.stringify([VALID_OMM_STATION]), { status: 200 });
       }
-      if (url.includes("GROUP=1999-025") && url.includes("FORMAT=json")) {
+      if (url.includes("INTDES=1999-025") && url.includes("FORMAT=json")) {
         return new Response(
           JSON.stringify([
             VALID_ALPHA5_DEBRIS,
@@ -211,10 +228,10 @@ test("runWorkerIngestion executes dry-run with Alpha-5 IDs cleanly and prepares 
           { status: 200 },
         );
       }
-      if (url.includes("FORMAT=json")) {
-        return new Response("[]", { status: 200 });
+      if (url.includes("GROUP=last-30-days") && url.includes("FORMAT=json")) {
+        return new Response(JSON.stringify([sixDigitLaunchObj, nineDigitDebrisObj]), { status: 200 });
       }
-      return new Response("", { status: 200 });
+      return new Response("[]", { status: 200 });
     };
 
     const outcome = await runWorkerIngestion({
@@ -225,16 +242,20 @@ test("runWorkerIngestion executes dry-run with Alpha-5 IDs cleanly and prepares 
       fetchOptions: { concurrency: 1, interGroupDelayMs: 0, sequentialFormats: true, maxRetries: 0 },
     });
 
+    assert.equal(requestedUrls.length, 8);
+    assert.ok(requestedUrls.some((u) => u.includes("INTDES=1999-025&FORMAT=json")));
+    assert.ok(requestedUrls.some((u) => u.includes("GROUP=last-30-days&FORMAT=json")));
     assert.equal(outcome.mode, "dry_run");
     assert.equal(outcome.lockAcquired, false);
     assert.ok(outcome.summary);
     assert.equal(outcome.summary.success, true);
     assert.equal(outcome.summary.satellitesFetched, 1);
-    assert.equal(outcome.summary.debrisFetched, 1);
+    assert.equal(outcome.summary.debrisFetched, 2); // Alpha-5 100001 + 9-digit 999999999
+    assert.equal(outcome.summary.unknownFetched, 1); // Six-digit 101330 with omitted OBJECT_TYPE
     assert.ok((outcome.summary.rejectedRecords ?? 0) >= 1);
     assert.ok(outcome.historicalCounts);
-    assert.equal(outcome.historicalCounts.spaceObjectsPrepared, 2);
-    assert.equal(outcome.historicalCounts.tleHistoryPrepared, 2);
+    assert.equal(outcome.historicalCounts.spaceObjectsPrepared, 4);
+    assert.equal(outcome.historicalCounts.tleHistoryPrepared, 4);
   } finally {
     if (prevDbUrl !== undefined) {
       process.env.DATABASE_URL = prevDbUrl;
