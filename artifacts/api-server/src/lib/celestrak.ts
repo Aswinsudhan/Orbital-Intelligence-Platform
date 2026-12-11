@@ -214,68 +214,366 @@ interface GroupFetchOutcome {
   errorMessage?: string;
 }
 
-async function fetchGroupJson(
+export interface FetchErrorDiagnostics {
+  errorName: string;
+  errorMessage: string;
+  causeName: string | null;
+  causeCode: string | null;
+  causeMessage: string | null;
+  errno: string | number | null;
+  syscall: string | null;
+  hostname: string | null;
+  address: string | null;
+  port: number | null;
+  summary: string;
+}
+
+const MAX_DIAGNOSTIC_SUMMARY_LEN = 240;
+
+function truncateDiagnosticText(value: string, maxLen: number = MAX_DIAGNOSTIC_SUMMARY_LEN): string {
+  if (value.length <= maxLen) return value;
+  return `${value.slice(0, maxLen - 3)}...`;
+}
+
+/**
+ * Strip userinfo/credentials and sensitive query params from logged URLs.
+ */
+export function sanitizeRequestUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.username = "";
+    parsed.password = "";
+    for (const key of Array.from(parsed.searchParams.keys())) {
+      if (/^(key|token|secret|password|auth|api_?key)$/i.test(key)) {
+        parsed.searchParams.set(key, "[REDACTED]");
+      }
+    }
+    return parsed.toString();
+  } catch {
+    return rawUrl.replace(/\/\/[^/@]+@/g, "//[REDACTED]@");
+  }
+}
+
+/**
+ * Safely extract transport error + nested Undici/Node cause metadata without throwing
+ * on non-Error values or missing causes, and without leaking secrets.
+ */
+export function extractFetchErrorDiagnostics(
+  err: unknown,
+  fallbackMessage = "Fetch failed",
+): FetchErrorDiagnostics {
+  if (err === null || err === undefined) {
+    return {
+      errorName: "UnknownError",
+      errorMessage: fallbackMessage,
+      causeName: null,
+      causeCode: null,
+      causeMessage: null,
+      errno: null,
+      syscall: null,
+      hostname: null,
+      address: null,
+      port: null,
+      summary: fallbackMessage,
+    };
+  }
+
+  if (typeof err === "string") {
+    const msg = truncateDiagnosticText(err.trim() || fallbackMessage);
+    return {
+      errorName: "StringError",
+      errorMessage: msg,
+      causeName: null,
+      causeCode: null,
+      causeMessage: null,
+      errno: null,
+      syscall: null,
+      hostname: null,
+      address: null,
+      port: null,
+      summary: msg,
+    };
+  }
+
+  if (typeof err !== "object") {
+    const msg = truncateDiagnosticText(String(err) || fallbackMessage);
+    return {
+      errorName: typeof err,
+      errorMessage: msg,
+      causeName: null,
+      causeCode: null,
+      causeMessage: null,
+      errno: null,
+      syscall: null,
+      hostname: null,
+      address: null,
+      port: null,
+      summary: msg,
+    };
+  }
+
+  const errRecord = err as Record<string, unknown>;
+  const errorName =
+    err instanceof Error
+      ? err.name
+      : typeof errRecord.name === "string" && errRecord.name.trim()
+        ? errRecord.name
+        : "NonErrorObject";
+  const rawMessage =
+    err instanceof Error
+      ? err.message
+      : typeof errRecord.message === "string"
+        ? errRecord.message
+        : "";
+  const errorMessage = truncateDiagnosticText(rawMessage.trim() || fallbackMessage);
+
+  const rawCause = errRecord.cause;
+  let causeObj: Record<string, unknown> | null =
+    rawCause && typeof rawCause === "object" ? (rawCause as Record<string, unknown>) : null;
+
+  // Handle AggregateError inside cause (e.g. Node dual-stack connect attempts)
+  if (
+    causeObj &&
+    !causeObj.code &&
+    Array.isArray(causeObj.errors) &&
+    causeObj.errors.length > 0 &&
+    typeof causeObj.errors[0] === "object" &&
+    causeObj.errors[0] !== null
+  ) {
+    const firstNested = causeObj.errors[0] as Record<string, unknown>;
+    causeObj = { ...firstNested, ...causeObj, code: firstNested.code ?? causeObj.code };
+  }
+
+  const causeName =
+    rawCause instanceof Error
+      ? rawCause.name
+      : typeof causeObj?.name === "string" && causeObj.name.trim()
+        ? causeObj.name
+        : null;
+  const causeCode =
+    typeof causeObj?.code === "string" && causeObj.code.trim() ? causeObj.code.trim() : null;
+
+  const rawCauseMsg =
+    rawCause instanceof Error
+      ? rawCause.message
+      : typeof causeObj?.message === "string"
+        ? causeObj.message
+        : typeof rawCause === "string"
+          ? rawCause
+          : null;
+  const causeMessage =
+    rawCauseMsg && rawCauseMsg.trim() ? truncateDiagnosticText(rawCauseMsg.trim(), 160) : null;
+
+  const errno =
+    typeof causeObj?.errno === "number" || typeof causeObj?.errno === "string"
+      ? causeObj.errno
+      : null;
+  const syscall =
+    typeof causeObj?.syscall === "string" && causeObj.syscall.trim()
+      ? causeObj.syscall.trim()
+      : null;
+  const hostname =
+    typeof causeObj?.hostname === "string" && causeObj.hostname.trim()
+      ? causeObj.hostname.trim()
+      : null;
+  const address =
+    typeof causeObj?.address === "string" && causeObj.address.trim()
+      ? causeObj.address.trim()
+      : null;
+  const port =
+    typeof causeObj?.port === "number" && Number.isFinite(causeObj.port) ? causeObj.port : null;
+
+  const causeParts: string[] = [];
+  if (causeCode) causeParts.push(causeCode);
+  if (causeMessage && causeMessage !== errorMessage) causeParts.push(causeMessage);
+  else if (!causeCode && causeName && causeName !== errorName) causeParts.push(causeName);
+
+  const summary =
+    causeParts.length > 0
+      ? truncateDiagnosticText(`${errorMessage} (${causeParts.join(": ")})`)
+      : errorMessage;
+
+  return {
+    errorName,
+    errorMessage,
+    causeName,
+    causeCode,
+    causeMessage,
+    errno,
+    syscall,
+    hostname,
+    address,
+    port,
+    summary,
+  };
+}
+
+export async function fetchGroupJson(
   group: string,
   timeoutMs: number,
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; items: CelestrakGpItem[]; error?: string }> {
+  const feedKey = feedKeyForGroup(group);
+  const url = `${CELESTRAK_API_BASE}?GROUP=${encodeURIComponent(group)}&FORMAT=json`;
+  const sanitizedUrl = sanitizeRequestUrl(url);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let resp: Response;
   try {
-    const url = `${CELESTRAK_API_BASE}?GROUP=${encodeURIComponent(group)}&FORMAT=json`;
-    const resp = await fetchFn(url, {
+    resp = await fetchFn(url, {
       signal: controller.signal,
       headers: { ...REQUEST_HEADERS, Accept: "application/json" },
     });
-    if (!resp.ok) {
-      return { ok: false, items: [], error: `JSON feed HTTP ${resp.status}` };
-    }
-    const data = await resp.json();
-    if (!Array.isArray(data)) {
-      return { ok: false, items: [], error: "JSON feed returned non-array payload" };
-    }
-    return { ok: true, items: data as CelestrakGpItem[] };
   } catch (err) {
+    clearTimeout(timer);
+    const diag = extractFetchErrorDiagnostics(err, "JSON fetch failed");
+    logger.error(
+      {
+        group,
+        feedKey,
+        format: "JSON",
+        url: sanitizedUrl,
+        failureKind: "transport_error",
+        ...diag,
+      },
+      "CelesTrak JSON fetch failed",
+    );
     return {
       ok: false,
       items: [],
-      error: err instanceof Error ? err.message : "JSON fetch failed",
+      error: diag.summary,
     };
+  }
+
+  try {
+    if (!resp.ok) {
+      const error = `JSON feed HTTP ${resp.status}`;
+      logger.error(
+        {
+          group,
+          feedKey,
+          format: "JSON",
+          url: sanitizedUrl,
+          failureKind: "http_error",
+          httpStatus: resp.status,
+          statusText: resp.statusText,
+          errorName: "HttpError",
+          causeCode: null,
+          causeMessage: null,
+        },
+        "CelesTrak JSON feed returned non-OK HTTP status",
+      );
+      return { ok: false, items: [], error };
+    }
+
+    let data: unknown;
+    try {
+      data = await resp.json();
+    } catch (parseErr) {
+      const diag = extractFetchErrorDiagnostics(parseErr, "Invalid JSON payload");
+      const error = truncateDiagnosticText(`JSON parse error: ${diag.summary}`);
+      logger.error(
+        {
+          group,
+          feedKey,
+          format: "JSON",
+          url: sanitizedUrl,
+          failureKind: "json_parse_error",
+          httpStatus: resp.status,
+          ...diag,
+        },
+        "CelesTrak JSON feed parsing failed",
+      );
+      return { ok: false, items: [], error };
+    }
+
+    if (!Array.isArray(data)) {
+      const error = "JSON feed returned non-array payload";
+      logger.error(
+        {
+          group,
+          feedKey,
+          format: "JSON",
+          url: sanitizedUrl,
+          failureKind: "json_schema_error",
+          httpStatus: resp.status,
+          errorName: "InvalidPayloadError",
+          causeCode: null,
+          causeMessage: error,
+        },
+        "CelesTrak JSON feed returned non-array payload",
+      );
+      return { ok: false, items: [], error };
+    }
+
+    return { ok: true, items: data as CelestrakGpItem[] };
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function fetchGroup3le(
+export async function fetchGroup3le(
   group: string,
   timeoutMs: number,
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; entries: Map<number, ThreeLeEntry>; rejectedCount: number; error?: string }> {
+  const feedKey = feedKeyForGroup(group);
+  const url = `${CELESTRAK_API_BASE}?GROUP=${encodeURIComponent(group)}&FORMAT=3le`;
+  const sanitizedUrl = sanitizeRequestUrl(url);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+
   try {
-    const url = `${CELESTRAK_API_BASE}?GROUP=${encodeURIComponent(group)}&FORMAT=3le`;
     const resp = await fetchFn(url, {
       signal: controller.signal,
       headers: { ...REQUEST_HEADERS, Accept: "text/plain" },
     });
     if (!resp.ok) {
+      const error = `3LE feed HTTP ${resp.status}`;
+      logger.error(
+        {
+          group,
+          feedKey,
+          format: "3LE",
+          url: sanitizedUrl,
+          failureKind: "http_error",
+          httpStatus: resp.status,
+          statusText: resp.statusText,
+          errorName: "HttpError",
+          causeCode: null,
+          causeMessage: null,
+        },
+        "CelesTrak 3LE feed returned non-OK HTTP status",
+      );
       return {
         ok: false,
         entries: new Map(),
         rejectedCount: 0,
-        error: `3LE feed HTTP ${resp.status}`,
+        error,
       };
     }
     const text = await resp.text();
     const parsed = parseThreeLeCatalog(text, group);
     return { ok: true, entries: parsed.entries, rejectedCount: parsed.rejectedCount };
   } catch (err) {
+    const diag = extractFetchErrorDiagnostics(err, "3LE fetch failed");
+    logger.error(
+      {
+        group,
+        feedKey,
+        format: "3LE",
+        url: sanitizedUrl,
+        failureKind: "transport_error",
+        ...diag,
+      },
+      "CelesTrak 3LE fetch failed",
+    );
     return {
       ok: false,
       entries: new Map(),
       rejectedCount: 0,
-      error: err instanceof Error ? err.message : "3LE fetch failed",
+      error: diag.summary,
     };
   } finally {
     clearTimeout(timer);
