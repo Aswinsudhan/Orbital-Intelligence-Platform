@@ -1,0 +1,11 @@
+{
+  "name": "celestrak-probe",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Temporary isolated Render network diagnostic probe for celestrak.org:443",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test probe.test.js"
+  }
+}
