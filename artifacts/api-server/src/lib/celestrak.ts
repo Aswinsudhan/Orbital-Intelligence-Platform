@@ -408,11 +408,36 @@ export function extractFetchErrorDiagnostics(
   };
 }
 
-export async function fetchGroupJson(
+export interface FetchRetryOptions {
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
+}
+
+export interface FetchCatalogsOptions extends FetchRetryOptions {
+  /** Maximum CelesTrak groups fetched concurrently (unset preserves legacy parallel behavior). */
+  concurrency?: number;
+  /** Delay in milliseconds between queued group fetches to avoid burst traffic. */
+  interGroupDelayMs?: number;
+  /** Fetch JSON and 3LE sequentially within each group rather than concurrently. */
+  sequentialFormats?: boolean;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableHttpStatus(status: number): boolean {
+  // Never retry auth/rate-limit blocks (403, 429) or client request errors (4xx)
+  if (status === 403 || status === 429) return false;
+  return status >= 500 && status <= 599;
+}
+
+async function fetchGroupJsonAttempt(
   group: string,
   timeoutMs: number,
-  fetchFn: typeof fetch = fetch,
-): Promise<{ ok: boolean; items: CelestrakGpItem[]; error?: string }> {
+  fetchFn: typeof fetch,
+): Promise<{ ok: boolean; items: CelestrakGpItem[]; error?: string; retryable: boolean; httpStatus?: number }> {
   const feedKey = feedKeyForGroup(group);
   const url = `${CELESTRAK_API_BASE}?GROUP=${encodeURIComponent(group)}&FORMAT=json`;
   const sanitizedUrl = sanitizeRequestUrl(url);
@@ -443,6 +468,7 @@ export async function fetchGroupJson(
       ok: false,
       items: [],
       error: diag.summary,
+      retryable: true,
     };
   }
 
@@ -464,7 +490,13 @@ export async function fetchGroupJson(
         },
         "CelesTrak JSON feed returned non-OK HTTP status",
       );
-      return { ok: false, items: [], error };
+      return {
+        ok: false,
+        items: [],
+        error,
+        retryable: isRetryableHttpStatus(resp.status),
+        httpStatus: resp.status,
+      };
     }
 
     let data: unknown;
@@ -485,7 +517,7 @@ export async function fetchGroupJson(
         },
         "CelesTrak JSON feed parsing failed",
       );
-      return { ok: false, items: [], error };
+      return { ok: false, items: [], error, retryable: false, httpStatus: resp.status };
     }
 
     if (!Array.isArray(data)) {
@@ -504,20 +536,40 @@ export async function fetchGroupJson(
         },
         "CelesTrak JSON feed returned non-array payload",
       );
-      return { ok: false, items: [], error };
+      return { ok: false, items: [], error, retryable: false, httpStatus: resp.status };
     }
 
-    return { ok: true, items: data as CelestrakGpItem[] };
+    return { ok: true, items: data as CelestrakGpItem[], retryable: false, httpStatus: resp.status };
   } finally {
     clearTimeout(timer);
   }
 }
 
-export async function fetchGroup3le(
+export async function fetchGroupJson(
   group: string,
   timeoutMs: number,
   fetchFn: typeof fetch = fetch,
-): Promise<{ ok: boolean; entries: Map<number, ThreeLeEntry>; rejectedCount: number; error?: string }> {
+  retryOptions: FetchRetryOptions = {},
+): Promise<{ ok: boolean; items: CelestrakGpItem[]; error?: string }> {
+  const maxRetries = Math.max(0, retryOptions.maxRetries ?? 0);
+  const baseDelayMs = Math.max(0, retryOptions.retryBaseDelayMs ?? 1500);
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const res = await fetchGroupJsonAttempt(group, timeoutMs, fetchFn);
+    if (res.ok || !res.retryable || attempt >= maxRetries) {
+      return { ok: res.ok, items: res.items, error: res.error };
+    }
+    await sleepMs(baseDelayMs * Math.pow(2, attempt));
+  }
+
+  return { ok: false, items: [], error: "JSON fetch failed" };
+}
+
+async function fetchGroup3leAttempt(
+  group: string,
+  timeoutMs: number,
+  fetchFn: typeof fetch,
+): Promise<{ ok: boolean; entries: Map<number, ThreeLeEntry>; rejectedCount: number; error?: string; retryable: boolean }> {
   const feedKey = feedKeyForGroup(group);
   const url = `${CELESTRAK_API_BASE}?GROUP=${encodeURIComponent(group)}&FORMAT=3le`;
   const sanitizedUrl = sanitizeRequestUrl(url);
@@ -551,11 +603,17 @@ export async function fetchGroup3le(
         entries: new Map(),
         rejectedCount: 0,
         error,
+        retryable: isRetryableHttpStatus(resp.status),
       };
     }
     const text = await resp.text();
     const parsed = parseThreeLeCatalog(text, group);
-    return { ok: true, entries: parsed.entries, rejectedCount: parsed.rejectedCount };
+    return {
+      ok: true,
+      entries: parsed.entries,
+      rejectedCount: parsed.rejectedCount,
+      retryable: false,
+    };
   } catch (err) {
     const diag = extractFetchErrorDiagnostics(err, "3LE fetch failed");
     logger.error(
@@ -574,21 +632,62 @@ export async function fetchGroup3le(
       entries: new Map(),
       rejectedCount: 0,
       error: diag.summary,
+      retryable: true,
     };
   } finally {
     clearTimeout(timer);
   }
 }
 
+export async function fetchGroup3le(
+  group: string,
+  timeoutMs: number,
+  fetchFn: typeof fetch = fetch,
+  retryOptions: FetchRetryOptions = {},
+): Promise<{ ok: boolean; entries: Map<number, ThreeLeEntry>; rejectedCount: number; error?: string }> {
+  const maxRetries = Math.max(0, retryOptions.maxRetries ?? 0);
+  const baseDelayMs = Math.max(0, retryOptions.retryBaseDelayMs ?? 1500);
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const res = await fetchGroup3leAttempt(group, timeoutMs, fetchFn);
+    if (res.ok || !res.retryable || attempt >= maxRetries) {
+      return {
+        ok: res.ok,
+        entries: res.entries,
+        rejectedCount: res.rejectedCount,
+        error: res.error,
+      };
+    }
+    await sleepMs(baseDelayMs * Math.pow(2, attempt));
+  }
+
+  return { ok: false, entries: new Map(), rejectedCount: 0, error: "3LE fetch failed" };
+}
+
 async function fetchCelestrakGroupBoth(
   group: string,
   timeoutMs: number,
   fetchFn: typeof fetch = fetch,
+  options: FetchCatalogsOptions = {},
 ): Promise<GroupFetchOutcome> {
-  const [jsonRes, threeLeRes] = await Promise.all([
-    fetchGroupJson(group, timeoutMs, fetchFn),
-    fetchGroup3le(group, timeoutMs, fetchFn),
-  ]);
+  const retryOpts: FetchRetryOptions = {
+    maxRetries: options.maxRetries,
+    retryBaseDelayMs: options.retryBaseDelayMs,
+  };
+
+  let jsonRes: { ok: boolean; items: CelestrakGpItem[]; error?: string };
+  let threeLeRes: { ok: boolean; entries: Map<number, ThreeLeEntry>; rejectedCount: number; error?: string };
+
+  if (options.sequentialFormats) {
+    jsonRes = await fetchGroupJson(group, timeoutMs, fetchFn, retryOpts);
+    await sleepMs(Math.min(250, options.interGroupDelayMs ?? 150));
+    threeLeRes = await fetchGroup3le(group, timeoutMs, fetchFn, retryOpts);
+  } else {
+    [jsonRes, threeLeRes] = await Promise.all([
+      fetchGroupJson(group, timeoutMs, fetchFn, retryOpts),
+      fetchGroup3le(group, timeoutMs, fetchFn, retryOpts),
+    ]);
+  }
 
   const errors: string[] = [];
   if (!jsonRes.ok && jsonRes.error) errors.push(jsonRes.error);
@@ -771,6 +870,34 @@ export interface CatalogFetchResult {
   rejectedRecords: number;
 }
 
+async function mapGroupsWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number | undefined,
+  interGroupDelayMs: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (!concurrency || concurrency >= items.length) {
+    return Promise.all(items.map(fn));
+  }
+  const limit = Math.max(1, Math.floor(concurrency));
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+
+  const worker = async () => {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= items.length) break;
+      if (idx > 0 && interGroupDelayMs > 0) {
+        await sleepMs(interGroupDelayMs);
+      }
+      results[idx] = await fn(items[idx]);
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  return results;
+}
+
 /**
  * Fetch and validate satellites and debris/rocket-body catalogs from CelesTrak.
  * Never fabricates orbital parameters or replacement records when feeds fail.
@@ -778,6 +905,7 @@ export interface CatalogFetchResult {
 export async function fetchAllCatalogs(
   fetchFn: typeof fetch = fetch,
   referenceUtc: Date = new Date(),
+  options: FetchCatalogsOptions = {},
 ): Promise<CatalogFetchResult> {
   logger.info("Fetching genuine orbital catalogs from CelesTrak GP feeds");
 
@@ -795,8 +923,11 @@ export async function fetchAllCatalogs(
     active: 45000,
   };
 
-  const satOutcomes = await Promise.all(
-    SATELLITE_GROUPS.map((group) => fetchCelestrakGroupBoth(group, satTimeouts[group] ?? 20000, fetchFn)),
+  const satOutcomes = await mapGroupsWithConcurrency(
+    SATELLITE_GROUPS,
+    options.concurrency,
+    options.interGroupDelayMs ?? 0,
+    (group) => fetchCelestrakGroupBoth(group, satTimeouts[group] ?? 20000, fetchFn, options),
   );
 
   for (const outcome of satOutcomes) {
@@ -934,8 +1065,14 @@ export async function fetchAllCatalogs(
   }
 
   // 2. Fetch debris / fragmentation / analyst / recent groups without assuming every item is debris
-  const debrisOutcomes = await Promise.all(
-    DEBRIS_GROUPS.map((group) => fetchCelestrakGroupBoth(group, 20000, fetchFn)),
+  if (options.concurrency && (options.interGroupDelayMs ?? 0) > 0) {
+    await sleepMs(options.interGroupDelayMs!);
+  }
+  const debrisOutcomes = await mapGroupsWithConcurrency(
+    DEBRIS_GROUPS,
+    options.concurrency,
+    options.interGroupDelayMs ?? 0,
+    (group) => fetchCelestrakGroupBoth(group, 20000, fetchFn, options),
   );
 
   for (const outcome of debrisOutcomes) {

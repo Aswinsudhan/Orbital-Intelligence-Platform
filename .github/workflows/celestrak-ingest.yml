@@ -1,0 +1,64 @@
+name: OIP CelesTrak Ingestion Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Validate CelesTrak feeds without writing to PostgreSQL (recommended until DB role & secret are configured)"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oip-celestrak-ingest
+  cancel-in-progress: false
+
+jobs:
+  ingest:
+    name: CelesTrak Ingestion Worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build API & worker bundles
+        run: pnpm --filter @workspace/api-server run build
+
+      - name: Run isolated ingestion dry-run (no database writes)
+        if: ${{ inputs.dry_run }}
+        env:
+          NODE_ENV: production
+          LOG_LEVEL: info
+        run: node --enable-source-maps artifacts/api-server/dist/worker/ingest.mjs --dry-run --triggered-by=github-actions-dry-run
+
+      - name: Run persisted ingestion worker
+        if: ${{ !inputs.dry_run }}
+        env:
+          NODE_ENV: production
+          LOG_LEVEL: info
+          INGESTOR_DATABASE_URL: ${{ secrets.INGESTOR_DATABASE_URL }}
+        run: |
+          if [ -z "${INGESTOR_DATABASE_URL}" ]; then
+            echo "::error::INGESTOR_DATABASE_URL secret is not configured. Re-run with dry_run=true or configure the least-privilege secret first."
+            exit 1
+          fi
+          node --enable-source-maps artifacts/api-server/dist/worker/ingest.mjs --triggered-by=github-actions-manual

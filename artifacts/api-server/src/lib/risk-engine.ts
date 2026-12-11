@@ -1,34 +1,10 @@
-import {
-  db,
-  satellitesTable,
-  debrisTable,
-  riskScoresTable,
-  collisionEventsTable,
-  tleHistoryTable,
-  spaceObjectsTable,
-} from "@workspace/db";
-import { sql } from "drizzle-orm";
+import { db, satellitesTable, debrisTable, collisionEventsTable } from "@workspace/db";
 import { logger } from "./logger";
+import type { CongestionCatalogInput } from "./congestion-intelligence";
 import {
-  computeDeterministicObjectCongestion,
-  type CongestionCatalogInput,
-} from "./congestion-intelligence";
-import { deriveOrbitalGeometry, validateTleLines } from "./orbital-validation";
-
-/**
- * Derive physical spacecraft age in fractional years from international designator (`YYYY-NNNP`)
- * when available; returns null if launch year is unavailable (never substitutes TLE epoch age).
- */
-function parseLaunchAgeYears(objectId: string | null | undefined, now: Date = new Date()): number | null {
-  if (!objectId || typeof objectId !== "string") return null;
-  const m = objectId.trim().match(/^(\d{4})-/);
-  if (!m) return null;
-  const year = Number.parseInt(m[1], 10);
-  if (!Number.isInteger(year) || year < 1957 || year > now.getUTCFullYear() + 1) return null;
-  const midYearMs = Date.UTC(year, 6, 1);
-  const ageYears = Math.max(0, (now.getTime() - midYearMs) / (365.25 * 86_400_000));
-  return Number(ageYears.toFixed(2));
-}
+  computeDeterministicRiskFactorsWithDb,
+  loadCatalogOrbitalElementsForCongestionWithDb,
+} from "./drizzle-storage";
 
 /**
  * Load genuine orbital elements for congestion analysis from `tle_history` + `space_objects`
@@ -38,100 +14,7 @@ export async function loadCatalogOrbitalElementsForCongestion(): Promise<{
   catalog: CongestionCatalogInput[];
   objectIdsByNorad: Map<number, string | null>;
 }> {
-  const objectIdsByNorad = new Map<number, string | null>();
-  const byNorad = new Map<number, CongestionCatalogInput>();
-
-  const latestTleRows = await db.execute<{
-    norad_id: number;
-    object_id: string | null;
-    object_class: string;
-    orbit_regime: string;
-    semi_major_axis_km: number;
-    eccentricity: number;
-    inclination: number;
-    raan: number;
-    perigee_altitude_km: number;
-    apogee_altitude_km: number;
-    mean_motion: number;
-  }>(sql`
-    SELECT DISTINCT ON (t.norad_id)
-      t.norad_id,
-      COALESCE(t.object_id, s.object_id) AS object_id,
-      s.object_class,
-      s.orbit_regime,
-      t.semi_major_axis_km,
-      t.eccentricity,
-      t.inclination,
-      t.raan,
-      t.perigee_altitude_km,
-      t.apogee_altitude_km,
-      t.mean_motion
-    FROM ${tleHistoryTable} t
-    INNER JOIN ${spaceObjectsTable} s ON s.norad_id = t.norad_id
-    ORDER BY t.norad_id, t.epoch DESC, t.id DESC
-  `);
-
-  for (const row of latestTleRows.rows) {
-    objectIdsByNorad.set(row.norad_id, row.object_id);
-    byNorad.set(row.norad_id, {
-      noradId: row.norad_id,
-      objectClass: row.object_class,
-      orbitRegime: row.orbit_regime,
-      semiMajorAxisKm: row.semi_major_axis_km,
-      meanMotionRevPerDay: row.mean_motion,
-      eccentricity: row.eccentricity,
-      inclinationDeg: row.inclination,
-      raanDeg: row.raan,
-      perigeeAltitudeKm: row.perigee_altitude_km,
-      apogeeAltitudeKm: row.apogee_altitude_km,
-    });
-  }
-
-  // Fallback for any current-state satellite/debris without a tle_history row yet
-  if (byNorad.size === 0) {
-    const [satRows, debRows] = await Promise.all([
-      db.select().from(satellitesTable),
-      db.select().from(debrisTable),
-    ]);
-
-    const addTleFallback = (
-      noradId: number,
-      objectClass: string,
-      orbitRegime: string,
-      tle1: string | null,
-      tle2: string | null,
-      inclination: number | null,
-      eccentricity: number | null,
-      raan: number | null,
-    ) => {
-      if (byNorad.has(noradId) || !tle1 || !tle2) return;
-      const check = validateTleLines(tle1, tle2, noradId);
-      if (!check.valid || !check.satrec) return;
-      const geom = deriveOrbitalGeometry(check.satrec);
-      if (!geom) return;
-      byNorad.set(noradId, {
-        noradId,
-        objectClass,
-        orbitRegime,
-        semiMajorAxisKm: geom.semiMajorAxisKm,
-        meanMotionRevPerDay: geom.meanMotionRevPerDay,
-        eccentricity: eccentricity ?? geom.eccentricity,
-        inclinationDeg: inclination ?? geom.inclinationDeg,
-        raanDeg: raan ?? geom.raanDeg,
-        perigeeAltitudeKm: geom.perigeeKm,
-        apogeeAltitudeKm: geom.apogeeKm,
-      });
-    };
-
-    for (const s of satRows) {
-      addTleFallback(s.noradId, "PAYLOAD", s.orbitType, s.tle1, s.tle2, s.inclination, s.eccentricity, s.raan);
-    }
-    for (const d of debRows) {
-      addTleFallback(d.noradId, d.objectType, "UNKNOWN", d.tle1, d.tle2, d.inclination, d.eccentricity, null);
-    }
-  }
-
-  return { catalog: Array.from(byNorad.values()), objectIdsByNorad };
+  return loadCatalogOrbitalElementsForCongestionWithDb(db);
 }
 
 /**
@@ -140,64 +23,7 @@ export async function loadCatalogOrbitalElementsForCongestion(): Promise<{
  * until Phase 2.3.3 physics conjunction screening is implemented.
  */
 export async function computeAllRiskScores(): Promise<void> {
-  logger.info("Computing deterministic congestion metrics for satellites");
-
-  const now = new Date();
-  const [satellites, { catalog, objectIdsByNorad }] = await Promise.all([
-    db.select().from(satellitesTable).limit(2000),
-    loadCatalogOrbitalElementsForCongestion(),
-  ]);
-
-  const catalogByNorad = new Map(catalog.map((c) => [c.noradId, c]));
-  const targetInputs: CongestionCatalogInput[] = [];
-  for (const sat of satellites) {
-    const entry = catalogByNorad.get(sat.noradId);
-    if (entry) targetInputs.push(entry);
-  }
-
-  const exposures = computeDeterministicObjectCongestion(targetInputs, catalog);
-
-  for (const sat of satellites) {
-    try {
-      const exposure = exposures.get(sat.noradId);
-      const nearbyDebrisCount = exposure?.nearbyDebrisCount ?? 0;
-      const orbitCongestion = exposure?.orbitCongestionIndex ?? 0;
-      const satelliteAge = parseLaunchAgeYears(objectIdsByNorad.get(sat.noradId), now);
-
-      await db
-        .insert(riskScoresTable)
-        .values({
-          noradId: sat.noradId,
-          name: sat.name,
-          score: 0,
-          category: "unavailable",
-          nearbyDebrisCount,
-          orbitCongestion,
-          collisionProbability: null,
-          satelliteAge,
-          closeApproachFrequency: null,
-          lastCalculated: now,
-        })
-        .onConflictDoUpdate({
-          target: riskScoresTable.noradId,
-          set: {
-            name: sat.name,
-            score: 0,
-            category: "unavailable",
-            nearbyDebrisCount,
-            orbitCongestion,
-            collisionProbability: null,
-            satelliteAge,
-            closeApproachFrequency: null,
-            lastCalculated: now,
-          },
-        });
-    } catch (err) {
-      logger.error({ err, noradId: sat.noradId }, "Failed to store deterministic congestion factors");
-    }
-  }
-
-  logger.info({ evaluated: satellites.length }, "Deterministic congestion computation complete");
+  return computeDeterministicRiskFactorsWithDb(db);
 }
 
 export async function detectCollisionEvents(): Promise<void> {

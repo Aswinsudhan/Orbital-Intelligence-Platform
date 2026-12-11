@@ -1,0 +1,353 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fetchAllCatalogs, fetchGroup3le, fetchGroupJson } from "../lib/celestrak";
+import { withPgAdvisoryLock, type AdvisoryLockPool } from "../lib/advisory-lock";
+import { parseWorkerCliArgs, runWorkerIngestion } from "../lib/worker-ingest";
+import type { RefreshStorageAdapter } from "../lib/refresh-pipeline";
+
+const VALID_OMM_STATION = {
+  OBJECT_NAME: "ISS (ZARYA)",
+  OBJECT_ID: "1998-067A",
+  NORAD_CAT_ID: 25544,
+  OBJECT_TYPE: "PAYLOAD",
+  EPOCH: "2026-12-10T12:00:00.000000",
+  MEAN_MOTION: 15.5,
+  ECCENTRICITY: 0.0005,
+  INCLINATION: 51.64,
+  RA_OF_ASC_NODE: 120.5,
+  ARG_OF_PERICENTER: 80.2,
+  MEAN_ANOMALY: 240.1,
+  EPHEMERIS_TYPE: 0,
+  CLASSIFICATION_TYPE: "U",
+  ELEMENT_SET_NO: 999,
+  REV_AT_EPOCH: 45000,
+  BSTAR: 0.00012,
+  MEAN_MOTION_DOT: 0.00004,
+  MEAN_MOTION_DDOT: 0,
+};
+
+const VALID_ALPHA5_DEBRIS = {
+  OBJECT_NAME: "FENGYUN 1C DEB",
+  OBJECT_ID: "1999-025DX",
+  NORAD_CAT_ID: "A0001", // Alpha-5 -> 100001
+  OBJECT_TYPE: "DEBRIS",
+  EPOCH: "2026-12-10T10:00:00.000000",
+  MEAN_MOTION: 14.1,
+  ECCENTRICITY: 0.003,
+  INCLINATION: 98.9,
+  RA_OF_ASC_NODE: 45.0,
+  ARG_OF_PERICENTER: 100.0,
+  MEAN_ANOMALY: 200.0,
+  EPHEMERIS_TYPE: 0,
+  CLASSIFICATION_TYPE: "U",
+  ELEMENT_SET_NO: 100,
+  REV_AT_EPOCH: 12000,
+  BSTAR: 0.0003,
+  MEAN_MOTION_DOT: 0.00001,
+  MEAN_MOTION_DDOT: 0,
+};
+
+test("fetchAllCatalogs respects sequential concurrency=1 and sequentialFormats=true", async () => {
+  let active = 0;
+  let maxActive = 0;
+  let calls = 0;
+
+  const trackedFetch: typeof fetch = async (input) => {
+    calls++;
+    active++;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((r) => setTimeout(r, 5));
+    active--;
+
+    const url = String(input);
+    if (url.includes("GROUP=stations") && url.includes("FORMAT=json")) {
+      return new Response(JSON.stringify([VALID_OMM_STATION]), { status: 200 });
+    }
+    if (url.includes("FORMAT=json")) {
+      return new Response("[]", { status: 200 });
+    }
+    return new Response("", { status: 200 });
+  };
+
+  const result = await fetchAllCatalogs(trackedFetch, new Date("2026-12-11T00:00:00Z"), {
+    concurrency: 1,
+    interGroupDelayMs: 0,
+    sequentialFormats: true,
+    maxRetries: 0,
+  });
+
+  assert.equal(calls, 16);
+  assert.equal(maxActive, 1, "Sequential worker config must never run >1 concurrent fetch");
+  assert.equal(result.satellites.length, 1);
+});
+
+test("fetchGroupJson and fetchGroup3le retry transient 503/transport errors but never retry 403 or 429", async () => {
+  let attempt503 = 0;
+  const retry503Fetch: typeof fetch = async () => {
+    attempt503++;
+    if (attempt503 < 3) {
+      return new Response("Service Unavailable", { status: 503 });
+    }
+    return new Response(JSON.stringify([VALID_OMM_STATION]), { status: 200 });
+  };
+
+  const recovered = await fetchGroupJson("stations", 5000, retry503Fetch, {
+    maxRetries: 2,
+    retryBaseDelayMs: 1,
+  });
+  assert.equal(recovered.ok, true);
+  assert.equal(attempt503, 3);
+
+  let attempt429 = 0;
+  const block429Fetch: typeof fetch = async () => {
+    attempt429++;
+    return new Response("Too Many Requests", { status: 429 });
+  };
+  const noRetry429 = await fetchGroupJson("stations", 5000, block429Fetch, {
+    maxRetries: 3,
+    retryBaseDelayMs: 1,
+  });
+  assert.equal(noRetry429.ok, false);
+  assert.equal(noRetry429.error, "JSON feed HTTP 429");
+  assert.equal(attempt429, 1, "HTTP 429 must never be retried");
+
+  let attempt403 = 0;
+  const block403Fetch: typeof fetch = async () => {
+    attempt403++;
+    return new Response("Forbidden", { status: 403 });
+  };
+  const noRetry403 = await fetchGroup3le("stations", 5000, block403Fetch, {
+    maxRetries: 3,
+    retryBaseDelayMs: 1,
+  });
+  assert.equal(noRetry403.ok, false);
+  assert.equal(noRetry403.error, "3LE feed HTTP 403");
+  assert.equal(attempt403, 1, "HTTP 403 must never be retried");
+});
+
+test("withPgAdvisoryLock pins one session client, skips when busy, and always unlocks/releases", async () => {
+  const queries: string[] = [];
+  let releases = 0;
+
+  const acquiredPool: AdvisoryLockPool = {
+    async connect() {
+      return {
+        async query(sqlText) {
+          queries.push(sqlText);
+          if (sqlText.includes("pg_try_advisory_lock")) {
+            return { rows: [{ acquired: true }] };
+          }
+          return { rows: [] };
+        },
+        release() {
+          releases++;
+        },
+      };
+    },
+  };
+
+  await assert.rejects(
+    withPgAdvisoryLock(acquiredPool, 12345, async () => {
+      throw new Error("boom inside critical section");
+    }),
+    /boom inside critical section/,
+  );
+
+  assert.equal(queries.length, 2);
+  assert.ok(queries[0].includes("pg_try_advisory_lock"));
+  assert.ok(queries[1].includes("pg_advisory_unlock"));
+  assert.equal(releases, 1);
+
+  // Busy lock skips fn() and does not call pg_advisory_unlock
+  const busyQueries: string[] = [];
+  let busyRan = false;
+  let busyReleases = 0;
+  const busyPool: AdvisoryLockPool = {
+    async connect() {
+      return {
+        async query(sqlText) {
+          busyQueries.push(sqlText);
+          return { rows: [{ acquired: false }] };
+        },
+        release() {
+          busyReleases++;
+        },
+      };
+    },
+  };
+
+  const busyRes = await withPgAdvisoryLock(busyPool, 12345, async () => {
+    busyRan = true;
+    return "should-not-run";
+  });
+  assert.equal(busyRes.acquired, false);
+  assert.equal(busyRan, false);
+  assert.equal(busyQueries.length, 1);
+  assert.equal(busyReleases, 1);
+});
+
+test("runWorkerIngestion executes dry-run with Alpha-5 IDs cleanly and prepares historical records without DB", async () => {
+  const prevDbUrl = process.env.DATABASE_URL;
+  delete process.env.DATABASE_URL;
+
+  try {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("GROUP=stations") && url.includes("FORMAT=json")) {
+        return new Response(JSON.stringify([VALID_OMM_STATION]), { status: 200 });
+      }
+      if (url.includes("GROUP=1999-025") && url.includes("FORMAT=json")) {
+        return new Response(
+          JSON.stringify([
+            VALID_ALPHA5_DEBRIS,
+            { OBJECT_NAME: "INVALID", NORAD_CAT_ID: "bad", ECCENTRICITY: 1.9 },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (url.includes("FORMAT=json")) {
+        return new Response("[]", { status: 200 });
+      }
+      return new Response("", { status: 200 });
+    };
+
+    const outcome = await runWorkerIngestion({
+      dryRun: true,
+      triggeredBy: "unit-dry-run",
+      referenceUtc: new Date("2026-12-11T00:00:00Z"),
+      fetchFn: mockFetch,
+      fetchOptions: { concurrency: 1, interGroupDelayMs: 0, sequentialFormats: true, maxRetries: 0 },
+    });
+
+    assert.equal(outcome.mode, "dry_run");
+    assert.equal(outcome.lockAcquired, false);
+    assert.ok(outcome.summary);
+    assert.equal(outcome.summary.success, true);
+    assert.equal(outcome.summary.satellitesFetched, 1);
+    assert.equal(outcome.summary.debrisFetched, 1);
+    assert.ok((outcome.summary.rejectedRecords ?? 0) >= 1);
+    assert.ok(outcome.historicalCounts);
+    assert.equal(outcome.historicalCounts.spaceObjectsPrepared, 2);
+    assert.equal(outcome.historicalCounts.tleHistoryPrepared, 2);
+  } finally {
+    if (prevDbUrl !== undefined) {
+      process.env.DATABASE_URL = prevDbUrl;
+    }
+  }
+});
+
+test("runWorkerIngestion persists atomically with advisory lock, protects stored records on total failure, and omits legacy collisions", async () => {
+  let postAnalysisCalls = 0;
+  let satUpserts = 0;
+  let tleInserts = 0;
+  let snapshotInserts = 0;
+  let refreshStatusLogged = "";
+  let closed = false;
+
+  const mockAdapter: RefreshStorageAdapter = {
+    upsertSatelliteBatch: async (chunk) => {
+      satUpserts += chunk.length;
+      return chunk.length;
+    },
+    upsertDebrisBatch: async () => ({ debris: 0, rocketBodies: 0, unknown: 0 }),
+    upsertSpaceObjectsBatch: async (chunk) => chunk.length,
+    insertTleHistoryBatch: async (chunk) => {
+      tleInserts += chunk.length;
+      return chunk.length;
+    },
+    recordCongestionShellSnapshots: async (rows) => {
+      snapshotInserts += rows.length;
+      return rows.length;
+    },
+    recordCongestionSnapshot: async () => {},
+    runPostIngestionAnalysis: async () => {
+      postAnalysisCalls++;
+    },
+    logRefreshOutcome: async (entry) => {
+      refreshStatusLogged = entry.status;
+    },
+  };
+
+  const okFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("GROUP=stations") && url.includes("FORMAT=json")) {
+      return new Response(JSON.stringify([VALID_OMM_STATION]), { status: 200 });
+    }
+    if (url.includes("FORMAT=json")) return new Response("[]", { status: 200 });
+    return new Response("", { status: 200 });
+  };
+
+  const outcome = await runWorkerIngestion({
+    dryRun: false,
+    triggeredBy: "unit-persist",
+    referenceUtc: new Date("2026-12-11T00:00:00Z"),
+    fetchFn: okFetch,
+    fetchOptions: { concurrency: 1, interGroupDelayMs: 0, sequentialFormats: true, maxRetries: 0 },
+    databaseAdapterFactory: async () => ({
+      pool: {
+        async connect() {
+          return {
+            async query(q) {
+              return q.includes("pg_try_advisory_lock") ? { rows: [{ acquired: true }] } : { rows: [] };
+            },
+            release() {},
+          };
+        },
+      },
+      storage: mockAdapter,
+      close: async () => {
+        closed = true;
+      },
+    }),
+  });
+
+  assert.equal(outcome.lockAcquired, true);
+  assert.equal(outcome.skippedDueToLock, false);
+  assert.equal(satUpserts, 1);
+  assert.equal(tleInserts, 1);
+  assert.equal(snapshotInserts, 1);
+  assert.equal(postAnalysisCalls, 1);
+  assert.equal(closed, true);
+  assert.equal(refreshStatusLogged, "partial");
+
+  // Contention case: lock busy prevents overlapping write execution
+  const busyOutcome = await runWorkerIngestion({
+    dryRun: false,
+    fetchFn: okFetch,
+    databaseAdapterFactory: async () => ({
+      pool: {
+        async connect() {
+          return {
+            async query() {
+              return { rows: [{ acquired: false }] };
+            },
+            release() {},
+          };
+        },
+      },
+      storage: mockAdapter,
+      close: async () => {},
+    }),
+  });
+  assert.equal(busyOutcome.lockAcquired, false);
+  assert.equal(busyOutcome.skippedDueToLock, true);
+
+  // Security & isolation check: worker source must never import detectCollisionEvents
+  const workerLibSrc = fs.readFileSync(path.resolve(process.cwd(), "src", "lib", "worker-ingest.ts"), "utf8");
+  const workerCliSrc = fs.readFileSync(path.resolve(process.cwd(), "src", "worker", "ingest.ts"), "utf8");
+  const combinedNonComment = `${workerLibSrc}\n${workerCliSrc}`.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "");
+  assert.equal(combinedNonComment.includes("detectCollisionEvents"), false);
+});
+
+test("parseWorkerCliArgs parses dry-run flags cleanly", () => {
+  assert.deepStrictEqual(parseWorkerCliArgs(["--dry-run", "--triggered-by=manual-check"]), {
+    dryRun: true,
+    triggeredBy: "manual-check",
+  });
+  assert.deepStrictEqual(parseWorkerCliArgs([]), {
+    dryRun: false,
+    triggeredBy: "github-actions",
+  });
+});
