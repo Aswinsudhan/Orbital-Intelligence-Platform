@@ -1,0 +1,256 @@
+name: CelesTrak Connectivity Verification
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: celestrak-connectivity-probe
+  cancel-in-progress: false
+
+jobs:
+  verify-celestrak-egress:
+    name: Probe celestrak.org:443 from GitHub-hosted Ubuntu
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+
+    steps:
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Run DNS, TCP:443, and single HTTPS fetch check
+        run: |
+          node --input-type=module <<'EOF'
+          import dns from "node:dns/promises";
+          import net from "node:net";
+
+          const TARGET_HOST = "celestrak.org";
+          const TARGET_PORT = 443;
+          const TARGET_URL = "https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=json";
+          const DNS_TIMEOUT_MS = 5000;
+          const TCP_TIMEOUT_MS = 5000;
+          const FETCH_TIMEOUT_MS = 8000;
+          const MAX_READ_BYTES = 65536;
+
+          const runtime = {
+            nodeVersion: process.version,
+            undiciVersion: process.versions?.undici ?? null,
+            platform: process.platform,
+            arch: process.arch,
+            timestampUtc: new Date().toISOString(),
+          };
+
+          async function checkDns() {
+            const started = Date.now();
+            let timer = null;
+            try {
+              const timeout = new Promise((_, reject) => {
+                timer = setTimeout(() => {
+                  const err = new Error(`DNS lookup timed out after ${DNS_TIMEOUT_MS}ms`);
+                  err.name = "TimeoutError";
+                  err.code = "DNS_TIMEOUT";
+                  reject(err);
+                }, DNS_TIMEOUT_MS);
+              });
+              const records = await Promise.race([
+                dns.lookup(TARGET_HOST, { all: true }),
+                timeout,
+              ]);
+              const addresses = Array.isArray(records)
+                ? records.map((r) => ({ address: String(r.address), family: Number(r.family) }))
+                : [];
+              return {
+                hostname: TARGET_HOST,
+                ok: addresses.length > 0,
+                durationMs: Date.now() - started,
+                addresses,
+                errorName: null,
+                errorCode: null,
+                errorMessage: addresses.length > 0 ? null : "No DNS records returned",
+              };
+            } catch (err) {
+              return {
+                hostname: TARGET_HOST,
+                ok: false,
+                durationMs: Date.now() - started,
+                addresses: [],
+                errorName: err instanceof Error ? err.name : typeof err,
+                errorCode: err && typeof err === "object" && typeof err.code === "string" ? err.code : null,
+                errorMessage: err instanceof Error ? err.message : String(err),
+              };
+            } finally {
+              if (timer) clearTimeout(timer);
+            }
+          }
+
+          function checkTcpIpv4(address) {
+            return new Promise((resolve) => {
+              const started = Date.now();
+              let settled = false;
+              const socket = net.connect({ host: address, port: TARGET_PORT });
+              const guard = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                socket.destroy();
+                resolve({
+                  address,
+                  port: TARGET_PORT,
+                  ok: false,
+                  durationMs: Date.now() - started,
+                  errorName: "TimeoutError",
+                  errorCode: "TCP_CONNECT_TIMEOUT",
+                  errorMessage: `TCP connect timed out after ${TCP_TIMEOUT_MS}ms`,
+                });
+              }, TCP_TIMEOUT_MS);
+
+              socket.setTimeout(TCP_TIMEOUT_MS);
+
+              socket.once("connect", () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(guard);
+                socket.destroy();
+                resolve({
+                  address,
+                  port: TARGET_PORT,
+                  ok: true,
+                  durationMs: Date.now() - started,
+                  errorName: null,
+                  errorCode: null,
+                  errorMessage: null,
+                });
+              });
+
+              socket.once("timeout", () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(guard);
+                socket.destroy();
+                resolve({
+                  address,
+                  port: TARGET_PORT,
+                  ok: false,
+                  durationMs: Date.now() - started,
+                  errorName: "TimeoutError",
+                  errorCode: "TCP_CONNECT_TIMEOUT",
+                  errorMessage: `TCP socket timed out after ${TCP_TIMEOUT_MS}ms`,
+                });
+              });
+
+              socket.once("error", (err) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(guard);
+                socket.destroy();
+                resolve({
+                  address,
+                  port: TARGET_PORT,
+                  ok: false,
+                  durationMs: Date.now() - started,
+                  errorName: err instanceof Error ? err.name : typeof err,
+                  errorCode: err && typeof err === "object" && typeof err.code === "string" ? err.code : null,
+                  errorMessage: err instanceof Error ? err.message : String(err),
+                });
+              });
+            });
+          }
+
+          async function checkHttps() {
+            const started = Date.now();
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+            try {
+              const resp = await fetch(TARGET_URL, {
+                signal: controller.signal,
+                headers: {
+                  "User-Agent": "OrbitalIntelligencePlatform-ConnectivityCheck/1.0",
+                  Accept: "application/json",
+                },
+              });
+
+              let bytesRead = 0;
+              let sampleTruncated = false;
+              if (resp.body && typeof resp.body.getReader === "function") {
+                const reader = resp.body.getReader();
+                try {
+                  while (bytesRead < MAX_READ_BYTES) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    bytesRead += value ? value.byteLength : 0;
+                    if (bytesRead >= MAX_READ_BYTES) {
+                      sampleTruncated = true;
+                      await reader.cancel().catch(() => {});
+                      break;
+                    }
+                  }
+                } finally {
+                  reader.releaseLock();
+                }
+              }
+
+              return {
+                url: TARGET_URL,
+                ok: resp.ok,
+                status: resp.status,
+                contentType: resp.headers.get("content-type"),
+                elapsedMs: Date.now() - started,
+                bytesRead,
+                sampleTruncated,
+                errorName: null,
+                errorMessage: null,
+                causeName: null,
+                causeCode: null,
+                causeMessage: null,
+              };
+            } catch (err) {
+              const cause = err && typeof err === "object" ? err.cause : null;
+              return {
+                url: TARGET_URL,
+                ok: false,
+                status: null,
+                contentType: null,
+                elapsedMs: Date.now() - started,
+                bytesRead: 0,
+                sampleTruncated: false,
+                errorName: err instanceof Error ? err.name : typeof err,
+                errorMessage: err instanceof Error ? err.message : String(err),
+                causeName: cause instanceof Error ? cause.name : null,
+                causeCode: cause && typeof cause === "object" && typeof cause.code === "string" ? cause.code : null,
+                causeMessage: cause instanceof Error ? cause.message : null,
+              };
+            } finally {
+              clearTimeout(timer);
+            }
+          }
+
+          const dnsResult = await checkDns();
+          const ipv4Targets = Array.from(
+            new Set(dnsResult.addresses.filter((a) => a.family === 4).map((a) => a.address)),
+          );
+          const tcpResults = [];
+          for (const ip of ipv4Targets) {
+            tcpResults.push(await checkTcpIpv4(ip));
+          }
+          const httpsResult = await checkHttps();
+
+          console.log(
+            JSON.stringify(
+              {
+                event: "github_celestrak_connectivity_result",
+                runtime,
+                dns: dnsResult,
+                tcp: tcpResults,
+                https: httpsResult,
+              },
+              null,
+              2,
+            ),
+          );
+
+          if (!httpsResult.ok) {
+            process.exitCode = 1;
+          }
+          EOF
