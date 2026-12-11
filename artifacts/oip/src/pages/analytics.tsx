@@ -157,6 +157,8 @@ export default function Analytics() {
 
   const altitudeBands = Array.isArray(congestion?.altitudeBands) ? congestion.altitudeBands : [];
   const historyPoints = Array.isArray(congestion?.history) ? congestion.history : [];
+  const shells = Array.isArray(congestion?.shells) ? congestion.shells : [];
+  const raanDist = congestion?.raanDistribution ?? null;
   const orbitDist = Array.isArray(distribution) ? distribution : [];
 
   if (!congestion && orbitDist.length === 0) {
@@ -180,8 +182,10 @@ export default function Analytics() {
         {/* Congestion Bar Chart */}
         <Card className="min-w-0 overflow-hidden border-border">
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm sm:text-base font-semibold">Congestion by Altitude Band</CardTitle>
-            <CardDescription className="text-xs">Tracked satellites grouped by 200 km altitude shell</CardDescription>
+            <CardTitle className="text-sm sm:text-base font-semibold">SMA Altitude Shell Population</CardTitle>
+            <CardDescription className="text-xs">
+              Deduplicated catalog objects grouped by semi-major-axis altitude vs perigee/apogee shell crossings
+            </CardDescription>
           </CardHeader>
           <CardContent className="h-[320px] sm:h-[380px] p-2 min-w-0">
             {altitudeBands.length === 0 ? (
@@ -205,7 +209,7 @@ export default function Analytics() {
                   <YAxis
                     dataKey="label"
                     type="category"
-                    width={86}
+                    width={96}
                     tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }}
                     tickLine={false}
                     axisLine={false}
@@ -221,7 +225,9 @@ export default function Analytics() {
                     itemStyle={{ color: "hsl(var(--primary))" }}
                     cursor={{ fill: "hsl(var(--muted) / 0.4)" }}
                   />
-                  <Bar dataKey="count" name="Objects" fill="hsl(var(--primary))" radius={[0, 3, 3, 0]} />
+                  <Legend wrapperStyle={{ fontSize: "11px" }} />
+                  <Bar dataKey="count" name="SMA Shell Objects" fill="hsl(var(--primary))" radius={[0, 3, 3, 0]} />
+                  <Bar dataKey="crossingCount" name="Path Crossings" fill="#8b5cf6" radius={[0, 3, 3, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             )}
@@ -555,6 +561,90 @@ export default function Analytics() {
                   </div>
                 )}
               </>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Deterministic Volumetric Shell Density & Circular RAAN Orientation (Phase 2.3.2) */}
+        <Card className="md:col-span-2 min-w-0 overflow-hidden border-border">
+          <CardHeader className="pb-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <CardTitle className="text-sm sm:text-base font-semibold">
+                  Deterministic Shell Volumetric Density & RAAN Orientation
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  {congestion?.disclaimer ??
+                    "Simplified spatial density proxy in objects per 10^6 km^3 (not a collision probability); open-ended >40,000 km shell omits volumetric density."}
+                </CardDescription>
+              </div>
+              {congestion?.methodologyVersion && (
+                <Badge variant="outline" className="text-[10px] font-mono">
+                  {congestion.methodologyVersion}
+                </Badge>
+              )}
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {shells.length === 0 ? (
+              <div className="text-xs font-mono text-muted-foreground py-4 text-center">
+                No valid orbital elements evaluated for volumetric shell breakdown.
+              </div>
+            ) : (
+              <div className="w-full overflow-x-auto">
+                <table className="w-full text-xs font-mono border-collapse">
+                  <thead>
+                    <tr className="border-b border-border text-muted-foreground text-left">
+                      <th className="py-2 pr-3">Altitude Shell</th>
+                      <th className="py-2 px-3 text-right">SMA Objects</th>
+                      <th className="py-2 px-3 text-right">Path Crossings</th>
+                      <th className="py-2 pl-3 text-right">Spatial Density (obj / 10^6 km^3)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {shells.map((s) => (
+                      <tr key={s.shellLabel} className="border-b border-border/50">
+                        <td className="py-1.5 pr-3 text-foreground">{s.shellLabel}</td>
+                        <td className="py-1.5 px-3 text-right">{s.objectCount.toLocaleString()}</td>
+                        <td className="py-1.5 px-3 text-right">{s.crossingObjectCount.toLocaleString()}</td>
+                        <td className="py-1.5 pl-3 text-right">
+                          {s.volumetricDensityPerMillionKm3 !== null &&
+                          s.volumetricDensityPerMillionKm3 !== undefined &&
+                          Number.isFinite(s.volumetricDensityPerMillionKm3)
+                            ? s.volumetricDensityPerMillionKm3.toExponential(3)
+                            : "N/A (Unbounded)"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {raanDist && (
+              <div className="rounded-md border border-border bg-muted/20 p-3 text-xs font-mono space-y-1.5">
+                <div className="flex flex-wrap gap-x-6 gap-y-1">
+                  <span>
+                    Circular Mean RAAN:{" "}
+                    {raanDist.circularMeanDeg !== null && Number.isFinite(raanDist.circularMeanDeg)
+                      ? `${raanDist.circularMeanDeg.toFixed(1)}°`
+                      : "N/A"}
+                  </span>
+                  <span>
+                    Mean Resultant Length (R):{" "}
+                    {raanDist.meanResultantLength !== null && Number.isFinite(raanDist.meanResultantLength)
+                      ? raanDist.meanResultantLength.toFixed(3)
+                      : "N/A"}
+                  </span>
+                  <span>
+                    Circular Variance:{" "}
+                    {raanDist.circularVariance !== null && Number.isFinite(raanDist.circularVariance)
+                      ? raanDist.circularVariance.toFixed(3)
+                      : "N/A"}
+                  </span>
+                </div>
+                <p className="text-[11px] text-muted-foreground font-sans">{raanDist.limitation}</p>
+              </div>
             )}
           </CardContent>
         </Card>

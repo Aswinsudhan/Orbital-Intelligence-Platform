@@ -9,5 +9,8 @@
 export interface AltitudeBand {
   altitudeKm: number;
   count: number;
+  crossingCount?: number;
+  /** @nullable */
+  volumetricDensityPerMillionKm3?: number | null;
   label: string;
 }

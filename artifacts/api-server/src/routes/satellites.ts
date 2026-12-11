@@ -127,8 +127,9 @@ router.get("/:id", async (req, res) => {
       tle1: sat.tle1,
       tle2: sat.tle2,
       lastUpdated: sat.lastUpdated,
-      riskScore: riskScore?.score ?? null,
-      riskCategory: riskScore?.category ?? null,
+      riskScore: riskScore && riskScore.category !== "unavailable" ? riskScore.score : null,
+      riskCategory: riskScore ? riskScore.category : null,
+      orbitCongestion: riskScore?.orbitCongestion ?? null,
     });
   } catch (err) {
     req.log.error({ err }, "Failed to get satellite");

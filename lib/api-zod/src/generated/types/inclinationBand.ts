@@ -9,4 +9,6 @@
 export interface InclinationBand {
   inclinationDeg: number;
   count: number;
+  label?: string;
+  percentage?: number;
 }

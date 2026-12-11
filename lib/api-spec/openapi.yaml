@@ -200,7 +200,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [low, medium, high, critical]
+            enum: [low, medium, high, critical, unavailable]
         - name: limit
           in: query
           schema:
@@ -250,7 +250,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [low, medium, high, critical]
+            enum: [low, medium, high, critical, unavailable]
         - name: limit
           in: query
           schema:
@@ -376,6 +376,8 @@ components:
           type: ["number", "null"]
         riskCategory:
           type: ["string", "null"]
+        orbitCongestion:
+          type: ["number", "null"]
 
     SatelliteListResponse:
       type: object
@@ -472,6 +474,28 @@ components:
       type: object
       required: [altitudeBands, densityByInclination, history]
       properties:
+        methodologyVersion:
+          type: string
+        totalUniqueInputObjects:
+          type: integer
+        validObjectsEvaluated:
+          type: integer
+        excludedInvalidOrSuborbitalCount:
+          type: integer
+        below160KmCount:
+          type: integer
+        volumetricDensityUnit:
+          type: string
+        disclaimer:
+          type: string
+        shells:
+          type: array
+          items:
+            $ref: "#/components/schemas/ShellIntelligenceRow"
+        inclinationDistribution:
+          $ref: "#/components/schemas/InclinationDistributionAnalysis"
+        raanDistribution:
+          $ref: "#/components/schemas/RaanDistributionAnalysis"
         altitudeBands:
           type: array
           items:
@@ -485,6 +509,122 @@ components:
           items:
             $ref: "#/components/schemas/CongestionHistoryPoint"
 
+    ShellIntelligenceRow:
+      type: object
+      required:
+        - shellLabel
+        - altitudeMinKm
+        - altitudeMaxKm
+        - objectCount
+        - payloadCount
+        - debrisCount
+        - rocketBodyCount
+        - unknownCount
+        - crossingObjectCount
+        - crossingPayloadCount
+        - crossingDebrisCount
+        - crossingRocketBodyCount
+        - crossingUnknownCount
+        - shellVolumeMillionKm3
+        - volumetricDensityPerMillionKm3
+      properties:
+        shellLabel:
+          type: string
+        altitudeMinKm:
+          type: integer
+        altitudeMaxKm:
+          type: ["integer", "null"]
+        objectCount:
+          type: integer
+        payloadCount:
+          type: integer
+        debrisCount:
+          type: integer
+        rocketBodyCount:
+          type: integer
+        unknownCount:
+          type: integer
+        crossingObjectCount:
+          type: integer
+        crossingPayloadCount:
+          type: integer
+        crossingDebrisCount:
+          type: integer
+        crossingRocketBodyCount:
+          type: integer
+        crossingUnknownCount:
+          type: integer
+        shellVolumeMillionKm3:
+          type: ["number", "null"]
+        volumetricDensityPerMillionKm3:
+          type: ["number", "null"]
+
+    InclinationDistributionAnalysis:
+      type: object
+      required: [validCount, invalidCount, bins]
+      properties:
+        validCount:
+          type: integer
+        invalidCount:
+          type: integer
+        bins:
+          type: array
+          items:
+            $ref: "#/components/schemas/InclinationBinMetric"
+
+    InclinationBinMetric:
+      type: object
+      required: [binLabel, minDeg, maxDeg, count, percentage]
+      properties:
+        binLabel:
+          type: string
+        minDeg:
+          type: number
+        maxDeg:
+          type: number
+        count:
+          type: integer
+        percentage:
+          type: number
+
+    RaanDistributionAnalysis:
+      type: object
+      required: [validCount, invalidCount, circularMeanDeg, meanResultantLength, circularVariance, peakClusterFractionPct, bins, limitation]
+      properties:
+        validCount:
+          type: integer
+        invalidCount:
+          type: integer
+        circularMeanDeg:
+          type: ["number", "null"]
+        meanResultantLength:
+          type: ["number", "null"]
+        circularVariance:
+          type: ["number", "null"]
+        peakClusterFractionPct:
+          type: ["number", "null"]
+        bins:
+          type: array
+          items:
+            $ref: "#/components/schemas/RaanBinMetric"
+        limitation:
+          type: string
+
+    RaanBinMetric:
+      type: object
+      required: [binLabel, minDeg, maxDeg, count, percentage]
+      properties:
+        binLabel:
+          type: string
+        minDeg:
+          type: number
+        maxDeg:
+          type: number
+        count:
+          type: integer
+        percentage:
+          type: number
+
     AltitudeBand:
       type: object
       required: [altitudeKm, count, label]
@@ -493,6 +633,10 @@ components:
           type: integer
         count:
           type: integer
+        crossingCount:
+          type: integer
+        volumetricDensityPerMillionKm3:
+          type: ["number", "null"]
         label:
           type: string
 
@@ -501,15 +645,21 @@ components:
       required: [inclinationDeg, count]
       properties:
         inclinationDeg:
-          type: integer
+          type: number
         count:
           type: integer
+        label:
+          type: string
+        percentage:
+          type: number
 
     CongestionHistoryPoint:
       type: object
       required: [date, totalObjects, satellites, debris]
       properties:
         date:
+          type: string
+        snapshotTime:
           type: string
         totalObjects:
           type: integer
@@ -518,20 +668,63 @@ components:
         debris:
           type: integer
 
+    HistoricalSnapshotObservation:
+      type: object
+      required: [runId, recordedAt, totalObjects, payloadCount, debrisCount, rocketBodyCount, unknownCount, source]
+      properties:
+        runId:
+          type: string
+        recordedAt:
+          type: string
+        totalObjects:
+          type: integer
+        payloadCount:
+          type: ["integer", "null"]
+        debrisCount:
+          type: ["integer", "null"]
+        rocketBodyCount:
+          type: ["integer", "null"]
+        unknownCount:
+          type: ["integer", "null"]
+        source:
+          type: string
+
     ForecastData:
       type: object
       required: [horizon, dataPoints, trend, confidence]
       properties:
         horizon:
           type: string
+        methodology:
+          type: string
+        insufficientData:
+          type: boolean
+        snapshotCount:
+          type: integer
+        minimumRequiredSnapshots:
+          type: integer
+        historicalObservations:
+          type: array
+          items:
+            $ref: "#/components/schemas/HistoricalSnapshotObservation"
         dataPoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/ForecastPoint"
+        points:
           type: array
           items:
             $ref: "#/components/schemas/ForecastPoint"
         trend:
           type: string
+        slopePerDay:
+          type: ["number", "null"]
         confidence:
-          type: number
+          type: ["number", "null"]
+        disclaimer:
+          type: string
+        message:
+          type: ["string", "null"]
 
     ForecastPoint:
       type: object
@@ -542,9 +735,11 @@ components:
         predicted:
           type: number
         lower:
-          type: number
+          type: ["number", "null"]
         upper:
-          type: number
+          type: ["number", "null"]
+        isProjection:
+          type: boolean
 
     RiskScore:
       type: object
@@ -555,7 +750,9 @@ components:
         name:
           type: string
         score:
-          type: number
+          type: ["number", "null"]
+        orbitCongestion:
+          type: ["number", "null"]
         category:
           type: string
         lastCalculated:
@@ -570,7 +767,7 @@ components:
         name:
           type: string
         score:
-          type: number
+          type: ["number", "null"]
         category:
           type: string
         lastCalculated:
@@ -587,11 +784,11 @@ components:
         orbitCongestion:
           type: number
         collisionProbability:
-          type: number
+          type: ["number", "null"]
         satelliteAge:
-          type: number
+          type: ["number", "null"]
         closeApproachFrequency:
-          type: number
+          type: ["number", "null"]
 
     CollisionEvent:
       type: object

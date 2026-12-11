@@ -34,8 +34,9 @@ router.get("/scores", async (req, res) => {
       data.map((r) => ({
         noradId: r.noradId,
         name: r.name,
-        score: r.score,
+        score: r.category === "unavailable" ? null : r.score,
         category: r.category,
+        orbitCongestion: r.orbitCongestion ?? 0,
         lastCalculated: r.lastCalculated,
         objectType: satSet.has(r.noradId) ? "satellite" : "debris",
       }))
@@ -67,15 +68,15 @@ router.get("/scores/:noradId", async (req, res) => {
     res.json({
       noradId: score.noradId,
       name: score.name,
-      score: score.score,
+      score: score.category === "unavailable" ? null : score.score,
       category: score.category,
       lastCalculated: score.lastCalculated,
       factors: {
         nearbyDebrisCount: score.nearbyDebrisCount ?? 0,
         orbitCongestion: score.orbitCongestion ?? 0,
-        collisionProbability: score.collisionProbability ?? 0,
-        satelliteAge: score.satelliteAge ?? 0,
-        closeApproachFrequency: score.closeApproachFrequency ?? 0,
+        collisionProbability: score.collisionProbability ?? null,
+        satelliteAge: score.satelliteAge ?? null,
+        closeApproachFrequency: score.closeApproachFrequency ?? null,
       },
     });
   } catch (err) {

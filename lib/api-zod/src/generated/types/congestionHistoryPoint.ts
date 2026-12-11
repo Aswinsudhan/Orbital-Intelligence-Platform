@@ -8,6 +8,7 @@
 
 export interface CongestionHistoryPoint {
   date: string;
+  snapshotTime?: string;
   totalObjects: number;
   satellites: number;
   debris: number;

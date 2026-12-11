@@ -53,6 +53,8 @@ export interface SatelliteDetail {
   riskScore: number | null;
   /** @nullable */
   riskCategory?: string | null;
+  /** @nullable */
+  orbitCongestion?: number | null;
 }
 
 export interface SatelliteListResponse {
@@ -104,48 +106,155 @@ export interface AnalyticsOverview {
   recentCollisionWarnings?: number;
 }
 
+export interface ShellIntelligenceRow {
+  shellLabel: string;
+  altitudeMinKm: number;
+  /** @nullable */
+  altitudeMaxKm: number | null;
+  objectCount: number;
+  payloadCount: number;
+  debrisCount: number;
+  rocketBodyCount: number;
+  unknownCount: number;
+  crossingObjectCount: number;
+  crossingPayloadCount: number;
+  crossingDebrisCount: number;
+  crossingRocketBodyCount: number;
+  crossingUnknownCount: number;
+  /** @nullable */
+  shellVolumeMillionKm3: number | null;
+  /** @nullable */
+  volumetricDensityPerMillionKm3: number | null;
+}
+
+export interface InclinationBinMetric {
+  binLabel: string;
+  minDeg: number;
+  maxDeg: number;
+  count: number;
+  percentage: number;
+}
+
+export interface InclinationDistributionAnalysis {
+  validCount: number;
+  invalidCount: number;
+  bins: InclinationBinMetric[];
+}
+
+export interface RaanBinMetric {
+  binLabel: string;
+  minDeg: number;
+  maxDeg: number;
+  count: number;
+  percentage: number;
+}
+
+export interface RaanDistributionAnalysis {
+  validCount: number;
+  invalidCount: number;
+  /** @nullable */
+  circularMeanDeg: number | null;
+  /** @nullable */
+  meanResultantLength: number | null;
+  /** @nullable */
+  circularVariance: number | null;
+  /** @nullable */
+  peakClusterFractionPct: number | null;
+  bins: RaanBinMetric[];
+  limitation: string;
+}
+
 export interface AltitudeBand {
   altitudeKm: number;
   count: number;
+  crossingCount?: number;
+  /** @nullable */
+  volumetricDensityPerMillionKm3?: number | null;
   label: string;
 }
 
 export interface InclinationBand {
   inclinationDeg: number;
   count: number;
+  label?: string;
+  percentage?: number;
 }
 
 export interface CongestionHistoryPoint {
   date: string;
+  snapshotTime?: string;
   totalObjects: number;
   satellites: number;
   debris: number;
 }
 
 export interface CongestionData {
+  methodologyVersion?: string;
+  totalUniqueInputObjects?: number;
+  validObjectsEvaluated?: number;
+  excludedInvalidOrSuborbitalCount?: number;
+  below160KmCount?: number;
+  volumetricDensityUnit?: string;
+  disclaimer?: string;
+  shells?: ShellIntelligenceRow[];
+  inclinationDistribution?: InclinationDistributionAnalysis;
+  raanDistribution?: RaanDistributionAnalysis;
   altitudeBands: AltitudeBand[];
   densityByInclination: InclinationBand[];
   history: CongestionHistoryPoint[];
 }
 
+export interface HistoricalSnapshotObservation {
+  runId: string;
+  recordedAt: string;
+  totalObjects: number;
+  /** @nullable */
+  payloadCount: number | null;
+  /** @nullable */
+  debrisCount: number | null;
+  /** @nullable */
+  rocketBodyCount: number | null;
+  /** @nullable */
+  unknownCount: number | null;
+  source: string;
+}
+
 export interface ForecastPoint {
   date: string;
   predicted: number;
-  lower: number;
-  upper: number;
+  /** @nullable */
+  lower: number | null;
+  /** @nullable */
+  upper: number | null;
+  isProjection?: boolean;
 }
 
 export interface ForecastData {
   horizon: string;
+  methodology?: string;
+  insufficientData?: boolean;
+  snapshotCount?: number;
+  minimumRequiredSnapshots?: number;
+  historicalObservations?: HistoricalSnapshotObservation[];
   dataPoints: ForecastPoint[];
+  points?: ForecastPoint[];
   trend: string;
-  confidence: number;
+  /** @nullable */
+  slopePerDay?: number | null;
+  /** @nullable */
+  confidence: number | null;
+  disclaimer?: string;
+  /** @nullable */
+  message?: string | null;
 }
 
 export interface RiskScore {
   noradId: number;
   name: string;
-  score: number;
+  /** @nullable */
+  score: number | null;
+  /** @nullable */
+  orbitCongestion?: number | null;
   category: string;
   lastCalculated: string;
 }
@@ -153,15 +262,19 @@ export interface RiskScore {
 export interface RiskFactors {
   nearbyDebrisCount: number;
   orbitCongestion: number;
-  collisionProbability: number;
-  satelliteAge: number;
-  closeApproachFrequency: number;
+  /** @nullable */
+  collisionProbability: number | null;
+  /** @nullable */
+  satelliteAge: number | null;
+  /** @nullable */
+  closeApproachFrequency: number | null;
 }
 
 export interface RiskScoreDetail {
   noradId: number;
   name: string;
-  score: number;
+  /** @nullable */
+  score: number | null;
   category: string;
   lastCalculated: string;
   factors: RiskFactors;
@@ -288,6 +401,7 @@ export const ListRiskScoresCategory = {
   medium: 'medium',
   high: 'high',
   critical: 'critical',
+  unavailable: 'unavailable',
 } as const;
 
 export type ListCollisionsParams = {
@@ -303,5 +417,6 @@ export const ListCollisionsRiskLevel = {
   medium: 'medium',
   high: 'high',
   critical: 'critical',
+  unavailable: 'unavailable',
 } as const;
 

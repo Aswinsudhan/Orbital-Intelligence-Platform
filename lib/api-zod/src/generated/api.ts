@@ -68,7 +68,8 @@ export const GetSatelliteResponse = zod.object({
   "raan": zod.number().nullish(),
   "lastUpdated": zod.string(),
   "riskScore": zod.number().nullable(),
-  "riskCategory": zod.string().nullish()
+  "riskCategory": zod.string().nullish(),
+  "orbitCongestion": zod.number().nullish()
 })
 
 
@@ -125,17 +126,73 @@ export const GetAnalyticsOverviewResponse = zod.object({
  * @summary Get orbit congestion data and density heatmap
  */
 export const GetCongestionDataResponse = zod.object({
+  "methodologyVersion": zod.string().optional(),
+  "totalUniqueInputObjects": zod.number().optional(),
+  "validObjectsEvaluated": zod.number().optional(),
+  "excludedInvalidOrSuborbitalCount": zod.number().optional(),
+  "below160KmCount": zod.number().optional(),
+  "volumetricDensityUnit": zod.string().optional(),
+  "disclaimer": zod.string().optional(),
+  "shells": zod.array(zod.object({
+  "shellLabel": zod.string(),
+  "altitudeMinKm": zod.number(),
+  "altitudeMaxKm": zod.number().nullable(),
+  "objectCount": zod.number(),
+  "payloadCount": zod.number(),
+  "debrisCount": zod.number(),
+  "rocketBodyCount": zod.number(),
+  "unknownCount": zod.number(),
+  "crossingObjectCount": zod.number(),
+  "crossingPayloadCount": zod.number(),
+  "crossingDebrisCount": zod.number(),
+  "crossingRocketBodyCount": zod.number(),
+  "crossingUnknownCount": zod.number(),
+  "shellVolumeMillionKm3": zod.number().nullable(),
+  "volumetricDensityPerMillionKm3": zod.number().nullable()
+})).optional(),
+  "inclinationDistribution": zod.object({
+  "validCount": zod.number(),
+  "invalidCount": zod.number(),
+  "bins": zod.array(zod.object({
+  "binLabel": zod.string(),
+  "minDeg": zod.number(),
+  "maxDeg": zod.number(),
+  "count": zod.number(),
+  "percentage": zod.number()
+}))
+}).optional(),
+  "raanDistribution": zod.object({
+  "validCount": zod.number(),
+  "invalidCount": zod.number(),
+  "circularMeanDeg": zod.number().nullable(),
+  "meanResultantLength": zod.number().nullable(),
+  "circularVariance": zod.number().nullable(),
+  "peakClusterFractionPct": zod.number().nullable(),
+  "bins": zod.array(zod.object({
+  "binLabel": zod.string(),
+  "minDeg": zod.number(),
+  "maxDeg": zod.number(),
+  "count": zod.number(),
+  "percentage": zod.number()
+})),
+  "limitation": zod.string()
+}).optional(),
   "altitudeBands": zod.array(zod.object({
   "altitudeKm": zod.number(),
   "count": zod.number(),
+  "crossingCount": zod.number().optional(),
+  "volumetricDensityPerMillionKm3": zod.number().nullish(),
   "label": zod.string()
 })),
   "densityByInclination": zod.array(zod.object({
   "inclinationDeg": zod.number(),
-  "count": zod.number()
+  "count": zod.number(),
+  "label": zod.string().optional(),
+  "percentage": zod.number().optional()
 })),
   "history": zod.array(zod.object({
   "date": zod.string(),
+  "snapshotTime": zod.string().optional(),
   "totalObjects": zod.number(),
   "satellites": zod.number(),
   "debris": zod.number()
@@ -152,14 +209,39 @@ export const GetOrbitalForecastQueryParams = zod.object({
 
 export const GetOrbitalForecastResponse = zod.object({
   "horizon": zod.string(),
+  "methodology": zod.string().optional(),
+  "insufficientData": zod.boolean().optional(),
+  "snapshotCount": zod.number().optional(),
+  "minimumRequiredSnapshots": zod.number().optional(),
+  "historicalObservations": zod.array(zod.object({
+  "runId": zod.string(),
+  "recordedAt": zod.string(),
+  "totalObjects": zod.number(),
+  "payloadCount": zod.number().nullable(),
+  "debrisCount": zod.number().nullable(),
+  "rocketBodyCount": zod.number().nullable(),
+  "unknownCount": zod.number().nullable(),
+  "source": zod.string()
+})).optional(),
   "dataPoints": zod.array(zod.object({
   "date": zod.string(),
   "predicted": zod.number(),
-  "lower": zod.number(),
-  "upper": zod.number()
+  "lower": zod.number().nullable(),
+  "upper": zod.number().nullable(),
+  "isProjection": zod.boolean().optional()
 })),
+  "points": zod.array(zod.object({
+  "date": zod.string(),
+  "predicted": zod.number(),
+  "lower": zod.number().nullable(),
+  "upper": zod.number().nullable(),
+  "isProjection": zod.boolean().optional()
+})).optional(),
   "trend": zod.string(),
-  "confidence": zod.number()
+  "slopePerDay": zod.number().nullish(),
+  "confidence": zod.number().nullable(),
+  "disclaimer": zod.string().optional(),
+  "message": zod.string().nullish()
 })
 
 
@@ -178,14 +260,15 @@ export const GetOrbitDistributionResponse = zod.array(GetOrbitDistributionRespon
  * @summary Get risk scores for all tracked objects
  */
 export const ListRiskScoresQueryParams = zod.object({
-  "category": zod.enum(['low', 'medium', 'high', 'critical']).optional(),
+  "category": zod.enum(['low', 'medium', 'high', 'critical', 'unavailable']).optional(),
   "limit": zod.coerce.number().optional()
 })
 
 export const ListRiskScoresResponseItem = zod.object({
   "noradId": zod.number(),
   "name": zod.string(),
-  "score": zod.number(),
+  "score": zod.number().nullable(),
+  "orbitCongestion": zod.number().nullish(),
   "category": zod.string(),
   "lastCalculated": zod.string()
 })
@@ -202,15 +285,15 @@ export const GetRiskScoreParams = zod.object({
 export const GetRiskScoreResponse = zod.object({
   "noradId": zod.number(),
   "name": zod.string(),
-  "score": zod.number(),
+  "score": zod.number().nullable(),
   "category": zod.string(),
   "lastCalculated": zod.string(),
   "factors": zod.object({
   "nearbyDebrisCount": zod.number(),
   "orbitCongestion": zod.number(),
-  "collisionProbability": zod.number(),
-  "satelliteAge": zod.number(),
-  "closeApproachFrequency": zod.number()
+  "collisionProbability": zod.number().nullable(),
+  "satelliteAge": zod.number().nullable(),
+  "closeApproachFrequency": zod.number().nullable()
 })
 })
 
@@ -219,7 +302,7 @@ export const GetRiskScoreResponse = zod.object({
  * @summary Get collision events and close approaches
  */
 export const ListCollisionsQueryParams = zod.object({
-  "riskLevel": zod.enum(['low', 'medium', 'high', 'critical']).optional(),
+  "riskLevel": zod.enum(['low', 'medium', 'high', 'critical', 'unavailable']).optional(),
   "limit": zod.coerce.number().optional()
 })
 

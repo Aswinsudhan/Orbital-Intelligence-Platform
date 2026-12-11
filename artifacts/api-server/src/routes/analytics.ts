@@ -13,8 +13,14 @@ import {
 } from "@workspace/db";
 import { eq, sql, desc, asc, gte } from "drizzle-orm";
 import { GetOrbitalForecastQueryParams } from "@workspace/api-zod";
+import {
+  aggregateShellSnapshotsToObservations,
+  buildDeterministicForecast,
+  computeDeterministicCongestionReport,
+} from "../lib/congestion-intelligence";
 import { getCatalogObjectCounts } from "../lib/data-service";
 import { buildHistoricalAnalyticsPayload } from "../lib/historical-analytics";
+import { loadCatalogOrbitalElementsForCongestion } from "../lib/risk-engine";
 
 const router = Router();
 
@@ -65,53 +71,69 @@ router.get("/overview", async (req, res) => {
 
 router.get("/congestion", async (req, res) => {
   try {
-    const altBandsRaw = await db
-      .select({
-        altitudeBand: sql<number>`FLOOR(${satellitesTable.altitude} / 200) * 200`,
-        count: sql<number>`count(*)::int`,
-      })
-      .from(satellitesTable)
-      .where(sql`${satellitesTable.altitude} IS NOT NULL`)
-      .groupBy(sql`FLOOR(${satellitesTable.altitude} / 200) * 200`)
-      .orderBy(asc(sql`FLOOR(${satellitesTable.altitude} / 200) * 200`))
-      .limit(30);
+    const [{ catalog }, shellSnapshotRows, legacyHistory] = await Promise.all([
+      loadCatalogOrbitalElementsForCongestion(),
+      db
+        .select()
+        .from(congestionShellSnapshotsTable)
+        .orderBy(asc(congestionShellSnapshotsTable.snapshotTime))
+        .limit(1000),
+      db
+        .select()
+        .from(congestionHistoryTable)
+        .orderBy(asc(congestionHistoryTable.recordedAt))
+        .limit(60),
+    ]);
 
-    const incBandsRaw = await db
-      .select({
-        incBand: sql<number>`FLOOR(${satellitesTable.inclination} / 10) * 10`,
-        count: sql<number>`count(*)::int`,
-      })
-      .from(satellitesTable)
-      .where(sql`${satellitesTable.inclination} IS NOT NULL`)
-      .groupBy(sql`FLOOR(${satellitesTable.inclination} / 10) * 10`)
-      .orderBy(asc(sql`FLOOR(${satellitesTable.inclination} / 10) * 10`))
-      .limit(20);
+    const report = computeDeterministicCongestionReport(catalog);
 
-    const history = await db
-      .select()
-      .from(congestionHistoryTable)
-      .orderBy(asc(congestionHistoryTable.recordedAt))
-      .limit(60);
-
-    const altitudeBands = altBandsRaw.map((r) => ({
-      altitudeKm: r.altitudeBand,
-      count: r.count,
-      label: `${r.altitudeBand}-${r.altitudeBand + 200} km`,
+    // Backward-compatible chart arrays populated strictly from deterministic shells & SMA/inclination bins
+    const altitudeBands = report.shells.map((s) => ({
+      altitudeKm: s.altitudeMinKm,
+      count: s.objectCount,
+      crossingCount: s.crossingObjectCount,
+      volumetricDensityPerMillionKm3: s.volumetricDensityPerMillionKm3,
+      label: s.shellLabel,
     }));
 
-    const densityByInclination = incBandsRaw.map((r) => ({
-      inclinationDeg: r.incBand,
-      count: r.count,
-    }));
+    const densityByInclination = report.inclinationDistribution.bins
+      .filter((b) => b.count > 0)
+      .map((b) => ({
+        inclinationDeg: b.minDeg,
+        count: b.count,
+        label: b.binLabel,
+        percentage: b.percentage,
+      }));
 
-    const historyPoints = history.map((h) => ({
-      date: h.recordedAt.toISOString().split("T")[0],
-      totalObjects: h.totalObjects,
-      satellites: h.satellites,
-      debris: h.debris,
-    }));
+    // Build genuine deduplicated historical population series (preferring congestion_shell_snapshots)
+    const shellObservations = aggregateShellSnapshotsToObservations(shellSnapshotRows);
+    const historyPoints =
+      shellObservations.length > 0
+        ? shellObservations.map((obs) => {
+            const iso =
+              obs.recordedAt instanceof Date ? obs.recordedAt.toISOString() : String(obs.recordedAt);
+            return {
+              date: iso.split("T")[0],
+              snapshotTime: iso,
+              totalObjects: obs.totalObjects,
+              satellites: obs.payloadCount ?? 0,
+              debris: (obs.debrisCount ?? 0) + (obs.rocketBodyCount ?? 0),
+            };
+          })
+        : legacyHistory.map((h) => ({
+            date: h.recordedAt.toISOString().split("T")[0],
+            snapshotTime: h.recordedAt.toISOString(),
+            totalObjects: h.totalObjects,
+            satellites: h.satellites,
+            debris: h.debris,
+          }));
 
-    res.json({ altitudeBands, densityByInclination, history: historyPoints });
+    res.json({
+      ...report,
+      altitudeBands,
+      densityByInclination,
+      history: historyPoints,
+    });
   } catch (err) {
     req.log.error({ err }, "Failed to get congestion data");
     res.status(500).json({ error: "Internal server error" });
@@ -123,37 +145,41 @@ router.get("/forecast", async (req, res) => {
     const parsed = GetOrbitalForecastQueryParams.safeParse(req.query);
     const horizon = parsed.success ? (parsed.data.horizon ?? "30d") : "30d";
 
-    const history = await db
-      .select()
-      .from(congestionHistoryTable)
-      .orderBy(asc(congestionHistoryTable.recordedAt))
-      .limit(30);
+    const [shellSnapshotRows, legacyHistory] = await Promise.all([
+      db
+        .select()
+        .from(congestionShellSnapshotsTable)
+        .orderBy(asc(congestionShellSnapshotsTable.snapshotTime))
+        .limit(2000),
+      db
+        .select()
+        .from(congestionHistoryTable)
+        .orderBy(asc(congestionHistoryTable.recordedAt))
+        .limit(200),
+    ]);
 
-    const days = horizon === "30d" ? 30 : horizon === "90d" ? 90 : 365;
+    const shellObs = aggregateShellSnapshotsToObservations(shellSnapshotRows);
+    const earliestShellMs =
+      shellObs.length > 0
+        ? Math.min(...shellObs.map((o) => new Date(o.recordedAt).getTime()))
+        : Number.POSITIVE_INFINITY;
 
-    const latestCount = history.length > 0 ? history[history.length - 1].totalObjects : 10000;
-    const growthRate = 0.002 + Math.random() * 0.002;
+    // Include legacy pre-Phase-2 snapshots only when recorded before Phase 2 shell snapshots began (avoiding duplicate runs)
+    const legacyObs = legacyHistory
+      .filter((h) => h.recordedAt.getTime() < earliestShellMs - 60_000)
+      .map((h) => ({
+        runId: `congestion_history:${h.id}:${h.recordedAt.toISOString()}`,
+        recordedAt: h.recordedAt,
+        totalObjects: h.totalObjects,
+        payloadCount: h.satellites,
+        debrisCount: h.debris,
+        rocketBodyCount: h.rocketBodies,
+        unknownCount: null,
+        source: "congestion_history" as const,
+      }));
 
-    const dataPoints = [];
-    for (let i = 1; i <= days; i += Math.max(1, Math.floor(days / 30))) {
-      const date = new Date();
-      date.setDate(date.getDate() + i);
-      const predicted = Math.round(latestCount * Math.pow(1 + growthRate, i / 30));
-      const uncertainty = predicted * 0.05 * (i / days);
-      dataPoints.push({
-        date: date.toISOString().split("T")[0],
-        predicted,
-        lower: Math.round(predicted - uncertainty),
-        upper: Math.round(predicted + uncertainty),
-      });
-    }
-
-    res.json({
-      horizon,
-      dataPoints,
-      trend: "increasing",
-      confidence: Math.round((0.95 - (days / 1000)) * 100) / 100,
-    });
+    const forecast = buildDeterministicForecast([...legacyObs, ...shellObs], horizon);
+    res.json(forecast);
   } catch (err) {
     req.log.error({ err }, "Failed to get forecast");
     res.status(500).json({ error: "Internal server error" });

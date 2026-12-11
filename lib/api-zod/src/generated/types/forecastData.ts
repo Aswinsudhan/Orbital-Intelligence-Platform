@@ -6,10 +6,23 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { ForecastPoint } from './forecastPoint';
+import type { HistoricalSnapshotObservation } from './historicalSnapshotObservation';
 
 export interface ForecastData {
   horizon: string;
+  methodology?: string;
+  insufficientData?: boolean;
+  snapshotCount?: number;
+  minimumRequiredSnapshots?: number;
+  historicalObservations?: HistoricalSnapshotObservation[];
   dataPoints: ForecastPoint[];
+  points?: ForecastPoint[];
   trend: string;
-  confidence: number;
+  /** @nullable */
+  slopePerDay?: number | null;
+  /** @nullable */
+  confidence: number | null;
+  disclaimer?: string;
+  /** @nullable */
+  message?: string | null;
 }

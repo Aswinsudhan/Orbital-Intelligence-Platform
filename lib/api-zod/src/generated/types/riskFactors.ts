@@ -9,7 +9,10 @@
 export interface RiskFactors {
   nearbyDebrisCount: number;
   orbitCongestion: number;
-  collisionProbability: number;
-  satelliteAge: number;
-  closeApproachFrequency: number;
+  /** @nullable */
+  collisionProbability: number | null;
+  /** @nullable */
+  satelliteAge: number | null;
+  /** @nullable */
+  closeApproachFrequency: number | null;
 }

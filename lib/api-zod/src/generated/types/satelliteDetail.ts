@@ -27,4 +27,6 @@ export interface SatelliteDetail {
   riskScore: number | null;
   /** @nullable */
   riskCategory?: string | null;
+  /** @nullable */
+  orbitCongestion?: number | null;
 }

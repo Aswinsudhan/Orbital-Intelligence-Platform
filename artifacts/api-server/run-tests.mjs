@@ -19,7 +19,7 @@ globalThis.__filename = __testUrl.fileURLToPath(import.meta.url);
 globalThis.__dirname = __testPath.dirname(globalThis.__filename);
 `;
 
-  const suites = ["phase1.test.ts", "phase2.test.ts", "neon-config.test.ts"];
+  const suites = ["phase1.test.ts", "phase2.test.ts", "phase2-3-2.test.ts", "neon-config.test.ts"];
   const compiledFiles = [];
 
   for (const suite of suites) {

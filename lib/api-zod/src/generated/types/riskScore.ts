@@ -9,7 +9,10 @@
 export interface RiskScore {
   noradId: number;
   name: string;
-  score: number;
+  /** @nullable */
+  score: number | null;
+  /** @nullable */
+  orbitCongestion?: number | null;
   category: string;
   lastCalculated: string;
 }

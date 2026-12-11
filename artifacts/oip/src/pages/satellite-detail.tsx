@@ -286,8 +286,13 @@ export default function SatelliteDetail() {
                   </Badge>
                 </>
               ) : (
-                <div className="text-center py-8 text-muted-foreground text-xs font-mono">
-                  Risk score not yet calculated
+                <div className="text-center py-6 space-y-2 text-muted-foreground text-xs font-mono">
+                  <div>Conjunction risk score unavailable (pending SGP4 screening).</div>
+                  {sat.orbitCongestion != null && Number.isFinite(sat.orbitCongestion) && (
+                    <div className="pt-2 border-t border-border text-foreground">
+                      Shell Congestion Index: {sat.orbitCongestion.toFixed(1)} / 100
+                    </div>
+                  )}
                 </div>
               )}
             </CardContent>

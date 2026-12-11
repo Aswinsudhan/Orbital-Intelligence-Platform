@@ -14,4 +14,5 @@ export const ListCollisionsRiskLevel = {
   medium: 'medium',
   high: 'high',
   critical: 'critical',
+  unavailable: 'unavailable',
 } as const;

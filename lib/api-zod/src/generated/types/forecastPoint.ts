@@ -9,6 +9,9 @@
 export interface ForecastPoint {
   date: string;
   predicted: number;
-  lower: number;
-  upper: number;
+  /** @nullable */
+  lower: number | null;
+  /** @nullable */
+  upper: number | null;
+  isProjection?: boolean;
 }

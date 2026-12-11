@@ -8,8 +8,21 @@
 import type { AltitudeBand } from './altitudeBand';
 import type { CongestionHistoryPoint } from './congestionHistoryPoint';
 import type { InclinationBand } from './inclinationBand';
+import type { InclinationDistributionAnalysis } from './inclinationDistributionAnalysis';
+import type { RaanDistributionAnalysis } from './raanDistributionAnalysis';
+import type { ShellIntelligenceRow } from './shellIntelligenceRow';
 
 export interface CongestionData {
+  methodologyVersion?: string;
+  totalUniqueInputObjects?: number;
+  validObjectsEvaluated?: number;
+  excludedInvalidOrSuborbitalCount?: number;
+  below160KmCount?: number;
+  volumetricDensityUnit?: string;
+  disclaimer?: string;
+  shells?: ShellIntelligenceRow[];
+  inclinationDistribution?: InclinationDistributionAnalysis;
+  raanDistribution?: RaanDistributionAnalysis;
   altitudeBands: AltitudeBand[];
   densityByInclination: InclinationBand[];
   history: CongestionHistoryPoint[];

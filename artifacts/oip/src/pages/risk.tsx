@@ -84,6 +84,7 @@ export default function RiskEngine() {
               <SelectItem value="high">High</SelectItem>
               <SelectItem value="medium">Medium</SelectItem>
               <SelectItem value="low">Low</SelectItem>
+              <SelectItem value="unavailable">Unavailable (Pending SGP4)</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -121,9 +122,20 @@ export default function RiskEngine() {
             </div>
           ) : (
             scores.map((score) => {
-              const rawScore = Number(score.score ?? 0);
-              const numScore = Number.isFinite(rawScore) ? Math.round(rawScore * 10) / 10 : 0;
+              const hasNumericScore =
+                score.score !== null &&
+                score.score !== undefined &&
+                Number.isFinite(Number(score.score)) &&
+                score.category?.toLowerCase() !== "unavailable";
+              const rawScore = hasNumericScore ? Number(score.score) : null;
+              const numScore = rawScore !== null ? Math.round(rawScore * 10) / 10 : null;
               const isSatellite = (score as { objectType?: string }).objectType === "satellite";
+              const congestionIdx =
+                score.orbitCongestion !== null &&
+                score.orbitCongestion !== undefined &&
+                Number.isFinite(Number(score.orbitCongestion))
+                  ? Number(score.orbitCongestion)
+                  : null;
 
               return (
                 <Card key={score.noradId} className="p-4 border-border">
@@ -154,15 +166,24 @@ export default function RiskEngine() {
 
                   <div className="mt-3 pt-2.5 border-t border-border space-y-2">
                     <div className="flex justify-between text-xs font-mono">
-                      <span className="text-muted-foreground">Threat Score</span>
-                      <span className="font-semibold text-foreground">{numScore.toFixed(1)} / 100</span>
+                      <span className="text-muted-foreground">Conjunction Risk</span>
+                      <span className="font-semibold text-foreground">
+                        {numScore !== null ? `${numScore.toFixed(1)} / 100` : "N/A (Pending SGP4)"}
+                      </span>
                     </div>
-                    <div className="w-full bg-muted rounded-full h-1.5 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full ${getBarColor(numScore)}`}
-                        style={{ width: `${Math.min(100, Math.max(0, numScore))}%` }}
-                      />
-                    </div>
+                    {numScore !== null ? (
+                      <div className="w-full bg-muted rounded-full h-1.5 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${getBarColor(numScore)}`}
+                          style={{ width: `${Math.min(100, Math.max(0, numScore))}%` }}
+                        />
+                      </div>
+                    ) : congestionIdx !== null ? (
+                      <div className="flex justify-between text-[11px] font-mono text-muted-foreground">
+                        <span>Shell Congestion Index</span>
+                        <span>{congestionIdx.toFixed(1)} / 100</span>
+                      </div>
+                    ) : null}
                     <div className="flex justify-between text-[11px] font-mono text-muted-foreground pt-1">
                       <span>Last Calculated</span>
                       <span>
@@ -222,24 +243,46 @@ export default function RiskEngine() {
                   </TableRow>
                 ) : (
                   scores.map((score) => {
-                    const rawScore = Number(score.score ?? 0);
-                    const numScore = Number.isFinite(rawScore) ? Math.round(rawScore * 10) / 10 : 0;
+                    const hasNumericScore =
+                      score.score !== null &&
+                      score.score !== undefined &&
+                      Number.isFinite(Number(score.score)) &&
+                      score.category?.toLowerCase() !== "unavailable";
+                    const rawScore = hasNumericScore ? Number(score.score) : null;
+                    const numScore = rawScore !== null ? Math.round(rawScore * 10) / 10 : null;
                     const isSatellite = (score as { objectType?: string }).objectType === "satellite";
+                    const congestionIdx =
+                      score.orbitCongestion !== null &&
+                      score.orbitCongestion !== undefined &&
+                      Number.isFinite(Number(score.orbitCongestion))
+                        ? Number(score.orbitCongestion)
+                        : null;
 
                     return (
                       <TableRow key={score.noradId} className="hover:bg-muted/30 transition-colors">
                         <TableCell>
-                          <div className="flex items-center gap-2.5">
-                            <span className="font-mono font-semibold text-sm text-foreground w-10">
-                              {numScore.toFixed(1)}
-                            </span>
-                            <div className="w-12 bg-muted rounded-full h-1.5 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full ${getBarColor(numScore)}`}
-                                style={{ width: `${Math.min(100, Math.max(0, numScore))}%` }}
-                              />
+                          {numScore !== null ? (
+                            <div className="flex items-center gap-2.5">
+                              <span className="font-mono font-semibold text-sm text-foreground w-10">
+                                {numScore.toFixed(1)}
+                              </span>
+                              <div className="w-12 bg-muted rounded-full h-1.5 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full ${getBarColor(numScore)}`}
+                                  style={{ width: `${Math.min(100, Math.max(0, numScore))}%` }}
+                                />
+                              </div>
                             </div>
-                          </div>
+                          ) : (
+                            <div className="font-mono text-xs text-muted-foreground">
+                              <span>N/A</span>
+                              {congestionIdx !== null && (
+                                <span className="block text-[10px]">
+                                  Cong: {congestionIdx.toFixed(1)}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </TableCell>
                         <TableCell className="font-mono text-sm">
                           {isSatellite ? (

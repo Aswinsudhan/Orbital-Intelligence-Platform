@@ -10,7 +10,8 @@ import type { RiskFactors } from './riskFactors';
 export interface RiskScoreDetail {
   noradId: number;
   name: string;
-  score: number;
+  /** @nullable */
+  score: number | null;
   category: string;
   lastCalculated: string;
   factors: RiskFactors;

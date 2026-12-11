@@ -9,7 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ComposedChart, Area, Line } from "recharts";
-import { TrendingUp, RotateCcw } from "lucide-react";
+import { TrendingUp, TrendingDown, Minus, Info, RotateCcw } from "lucide-react";
 
 function formatAxisDate(val: string) {
   const d = new Date(val);
@@ -26,6 +26,29 @@ export default function Forecast() {
   );
 
   const dataPoints = Array.isArray(data?.dataPoints) ? data.dataPoints : [];
+  const hasConfidenceBand = dataPoints.some(
+    (p) => p.upper !== null && p.upper !== undefined && Number.isFinite(p.upper),
+  );
+  const insufficientData = Boolean(data?.insufficientData) || dataPoints.length === 0;
+  const confidenceDisplay =
+    data?.confidence !== null && data?.confidence !== undefined && Number.isFinite(data.confidence)
+      ? `${(data.confidence * 100).toFixed(1)}%`
+      : "N/A (Deterministic OLS)";
+  const snapshotCount = data?.snapshotCount ?? 0;
+  const minSnapshots = data?.minimumRequiredSnapshots ?? 7;
+
+  const renderTrendIcon = () => {
+    if (data?.trend === "decreasing") return <TrendingDown className="w-4 h-4 text-emerald-400" />;
+    if (data?.trend === "increasing") return <TrendingUp className="w-4 h-4 text-amber-400" />;
+    if (data?.trend === "stable") return <Minus className="w-4 h-4 text-primary" />;
+    return <Info className="w-4 h-4 text-muted-foreground" />;
+  };
+
+  const formatTrendLabel = (trend?: string) => {
+    if (!trend) return "N/A";
+    if (trend === "insufficient_data") return "INSUFFICIENT DATA";
+    return trend.toUpperCase();
+  };
 
   return (
     <div className="space-y-5 w-full max-w-full">
@@ -82,30 +105,44 @@ export default function Forecast() {
             <Card className="border-border">
               <CardContent className="p-4">
                 <div className="text-[11px] font-mono text-muted-foreground mb-1 uppercase tracking-wider">
-                  Predicted Trend
+                  Observed Trend
                 </div>
                 <div className="flex items-center gap-2">
-                  <TrendingUp className="w-4 h-4 text-primary" />
-                  <span className="text-xl font-semibold uppercase font-mono">{data.trend || "N/A"}</span>
+                  {renderTrendIcon()}
+                  <span className="text-lg font-semibold uppercase font-mono">
+                    {formatTrendLabel(data.trend)}
+                  </span>
+                </div>
+                {data.slopePerDay !== null &&
+                  data.slopePerDay !== undefined &&
+                  Number.isFinite(data.slopePerDay) && (
+                    <div className="text-[11px] font-mono text-muted-foreground mt-1">
+                      Slope: {data.slopePerDay >= 0 ? "+" : ""}
+                      {data.slopePerDay.toFixed(2)} objects/day
+                    </div>
+                  )}
+              </CardContent>
+            </Card>
+            <Card className="border-border">
+              <CardContent className="p-4">
+                <div className="text-[11px] font-mono text-muted-foreground mb-1 uppercase tracking-wider">
+                  Confidence Interval
+                </div>
+                <div className="text-lg font-semibold font-mono text-foreground">{confidenceDisplay}</div>
+                <div className="text-[11px] font-mono text-muted-foreground mt-1">
+                  Methodology: {data.methodology ?? "ols_linear_trend_v1"}
                 </div>
               </CardContent>
             </Card>
             <Card className="border-border">
               <CardContent className="p-4">
                 <div className="text-[11px] font-mono text-muted-foreground mb-1 uppercase tracking-wider">
-                  Confidence
+                  Horizon & Snapshot Depth
                 </div>
-                <div className="text-xl font-semibold font-mono text-foreground">
-                  {(Number(data.confidence ?? 0) * 100).toFixed(1)}%
+                <div className="text-lg font-semibold uppercase font-mono">{data.horizon || horizon}</div>
+                <div className="text-[11px] font-mono text-muted-foreground mt-1">
+                  Valid snapshots: {snapshotCount} / {minSnapshots} required
                 </div>
-              </CardContent>
-            </Card>
-            <Card className="border-border">
-              <CardContent className="p-4">
-                <div className="text-[11px] font-mono text-muted-foreground mb-1 uppercase tracking-wider">
-                  Horizon
-                </div>
-                <div className="text-xl font-semibold uppercase font-mono">{data.horizon || horizon}</div>
               </CardContent>
             </Card>
           </div>
@@ -114,13 +151,21 @@ export default function Forecast() {
             <CardHeader className="pb-2">
               <CardTitle className="text-sm sm:text-base font-semibold">Projected Object Count</CardTitle>
               <CardDescription className="text-xs">
-                Estimated total tracked objects with upper/lower uncertainty envelope
+                {data.disclaimer ??
+                  "Deterministic ordinary least squares linear extrapolation of genuine historical snapshots; projections are not guaranteed future populations."}
               </CardDescription>
             </CardHeader>
             <CardContent className="h-[340px] sm:h-[420px] p-2 min-w-0">
-              {dataPoints.length === 0 ? (
-                <div className="h-full flex items-center justify-center text-xs text-muted-foreground font-mono">
-                  No forecast series available.
+              {insufficientData ? (
+                <div className="h-full flex flex-col items-center justify-center gap-2 px-6 text-center">
+                  <div className="text-sm font-mono text-foreground">
+                    {data.message ?? "Historical data is still accumulating."}
+                  </div>
+                  <div className="text-xs font-mono text-muted-foreground max-w-lg">
+                    Recorded {snapshotCount} distinct valid historical snapshot
+                    {snapshotCount === 1 ? "" : "s"}. At least {minSnapshots} chronological snapshots are
+                    required before computing a deterministic OLS population projection.
+                  </div>
                 </div>
               ) : (
                 <ResponsiveContainer width="100%" height="100%">
@@ -154,14 +199,23 @@ export default function Forecast() {
                         fontSize: "12px",
                       }}
                       labelFormatter={(val) => formatAxisDate(String(val ?? ""))}
-                      formatter={(value: unknown, name: string) => [
-                        <span key="val" className="font-mono">
-                          {Number(value ?? 0).toLocaleString()}
-                        </span>,
-                        name === "predicted" ? "Predicted" : name === "upper" ? "Upper Bound" : "Lower Bound",
-                      ]}
+                      formatter={(value: unknown, name: string) => {
+                        const num = Number(value);
+                        return [
+                          <span key="val" className="font-mono">
+                            {Number.isFinite(num) ? num.toLocaleString() : "N/A"}
+                          </span>,
+                          name === "predicted"
+                            ? "OLS Projected Count"
+                            : name === "upper"
+                              ? "Upper Bound"
+                              : "Lower Bound",
+                        ];
+                      }}
                     />
-                    <Area type="monotone" dataKey="upper" stroke="none" fill="url(#confidenceBand)" name="upper" />
+                    {hasConfidenceBand && (
+                      <Area type="monotone" dataKey="upper" stroke="none" fill="url(#confidenceBand)" name="upper" />
+                    )}
                     <Line
                       type="monotone"
                       dataKey="predicted"
