@@ -41,6 +41,66 @@ export interface WorkerIngestionOutcome {
   } | null;
 }
 
+export interface DatabaseUrlValidationResult {
+  valid: boolean;
+  reason?: string;
+}
+
+/**
+ * Validates that a PostgreSQL connection string is syntactically valid and points to a
+ * direct/session-mode endpoint (rejecting Neon `-pooler` transaction-pooling hostnames),
+ * returning strictly sanitized error messages with zero credentials or full URLs exposed.
+ */
+export function validateSessionDatabaseUrl(
+  rawUrl: string | null | undefined,
+): DatabaseUrlValidationResult {
+  const trimmed = typeof rawUrl === "string" ? rawUrl.trim() : "";
+  if (!trimmed) {
+    return {
+      valid: false,
+      reason: "Database ingestion URL is missing or empty; provide a direct PostgreSQL URI.",
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      valid: false,
+      reason: "Malformed PostgreSQL connection URL; expected a valid postgres:// or postgresql:// URI.",
+    };
+  }
+
+  const protocol = parsed.protocol.toLowerCase();
+  if (protocol !== "postgres:" && protocol !== "postgresql:") {
+    return {
+      valid: false,
+      reason: "Unsupported database URL scheme; expected postgres:// or postgresql://.",
+    };
+  }
+
+  const host = parsed.hostname.trim().toLowerCase();
+  if (!host) {
+    return {
+      valid: false,
+      reason: "Malformed PostgreSQL connection URL: missing hostname.",
+    };
+  }
+
+  const isNeonPooler = host.includes("-pooler.") || host.endsWith("-pooler");
+  const hasPgBouncerParam = parsed.searchParams.get("pgbouncer")?.toLowerCase() === "true";
+  if (isNeonPooler || hasPgBouncerParam) {
+    return {
+      valid: false,
+      reason:
+        "Transaction-pooled PostgreSQL connections ('-pooler' / pgbouncer) are rejected; provide a direct/unpooled session-mode connection string so pg_try_advisory_lock remains pinned to one session.",
+    };
+  }
+
+  return { valid: true };
+}
+
 export const DEFAULT_WORKER_FETCH_OPTIONS: FetchCatalogsOptions = {
   concurrency: 1,
   interGroupDelayMs: 350,
@@ -133,6 +193,11 @@ export async function runWorkerIngestion(
       throw new Error(
         "Database ingestion requires INGESTOR_DATABASE_URL (or INGEST_TEST_DATABASE_URL / DATABASE_URL), or pass --dry-run.",
       );
+    }
+
+    const urlValidation = validateSessionDatabaseUrl(ingestUrl);
+    if (!urlValidation.valid) {
+      throw new Error(urlValidation.reason ?? "Invalid PostgreSQL connection URL.");
     }
 
     if (!process.env.DATABASE_URL?.trim()) {

@@ -4,7 +4,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { fetchAllCatalogs, fetchGroup3le, fetchGroupJson } from "../lib/celestrak";
 import { withPgAdvisoryLock, type AdvisoryLockPool } from "../lib/advisory-lock";
-import { parseWorkerCliArgs, runWorkerIngestion } from "../lib/worker-ingest";
+import {
+  parseWorkerCliArgs,
+  runWorkerIngestion,
+  validateSessionDatabaseUrl,
+} from "../lib/worker-ingest";
 import type { RefreshStorageAdapter } from "../lib/refresh-pipeline";
 
 const VALID_OMM_STATION = {
@@ -350,4 +354,75 @@ test("parseWorkerCliArgs parses dry-run flags cleanly", () => {
     dryRun: false,
     triggeredBy: "github-actions",
   });
+});
+
+test("validateSessionDatabaseUrl accepts direct Neon URLs and rejects pooled/malformed URLs without leaking secrets", () => {
+  const direct = validateSessionDatabaseUrl(
+    "postgresql://oip_ingestor:s3cr3t_pw@ep-demo-unit.c-5.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require",
+  );
+  assert.equal(direct.valid, true);
+
+  const pooled = validateSessionDatabaseUrl(
+    "postgresql://oip_ingestor:SuperSecretPassword99@ep-demo-unit-pooler.c-5.ap-southeast-1.aws.neon.tech/neondb?sslmode=require",
+  );
+  assert.equal(pooled.valid, false);
+  assert.match(pooled.reason ?? "", /Transaction-pooled PostgreSQL connections/);
+  assert.equal(pooled.reason?.includes("SuperSecretPassword99"), false);
+  assert.equal(pooled.reason?.includes("ep-demo-unit-pooler"), false);
+  assert.equal(pooled.reason?.includes("oip_ingestor"), false);
+
+  const pgbouncer = validateSessionDatabaseUrl(
+    "postgresql://u:secret_pgb@db.example.com/neondb?pgbouncer=true",
+  );
+  assert.equal(pgbouncer.valid, false);
+  assert.equal(pgbouncer.reason?.includes("secret_pgb"), false);
+
+  const malformed = validateSessionDatabaseUrl("not-a-valid-url-secret_token");
+  assert.equal(malformed.valid, false);
+  assert.match(malformed.reason ?? "", /Malformed PostgreSQL connection URL/);
+  assert.equal(malformed.reason?.includes("secret_token"), false);
+
+  const wrongScheme = validateSessionDatabaseUrl("mysql://u:secret_mysql@host/db");
+  assert.equal(wrongScheme.valid, false);
+  assert.match(wrongScheme.reason ?? "", /Unsupported database URL scheme/);
+  assert.equal(wrongScheme.reason?.includes("secret_mysql"), false);
+
+  const missingHost = validateSessionDatabaseUrl("postgresql:///neondb");
+  assert.equal(missingHost.valid, false);
+  assert.match(missingHost.reason ?? "", /missing hostname/);
+});
+
+test("runWorkerIngestion rejects pooled INGESTOR_DATABASE_URL before importing DB pool or opening any connection", async () => {
+  const prevIngestor = process.env.INGESTOR_DATABASE_URL;
+  const prevDb = process.env.DATABASE_URL;
+  process.env.INGESTOR_DATABASE_URL =
+    "postgresql://user:TopSecretPass123@ep-test-pooler.c-5.aws.neon.tech/neondb?sslmode=require";
+  delete process.env.DATABASE_URL;
+
+  let fetchCalled = false;
+  try {
+    let caughtError: Error | null = null;
+    try {
+      await runWorkerIngestion({
+        dryRun: false,
+        fetchFn: async () => {
+          fetchCalled = true;
+          return new Response("[]", { status: 200 });
+        },
+      });
+    } catch (err) {
+      caughtError = err as Error;
+    }
+
+    assert.ok(caughtError !== null);
+    assert.match(caughtError.message, /Transaction-pooled PostgreSQL connections/);
+    assert.equal(caughtError.message.includes("TopSecretPass123"), false);
+    assert.equal(caughtError.message.includes("ep-test-pooler"), false);
+    assert.equal(fetchCalled, false, "Pooled URL must fail fast before fetching or opening a pool");
+  } finally {
+    if (prevIngestor !== undefined) process.env.INGESTOR_DATABASE_URL = prevIngestor;
+    else delete process.env.INGESTOR_DATABASE_URL;
+    if (prevDb !== undefined) process.env.DATABASE_URL = prevDb;
+    else delete process.env.DATABASE_URL;
+  }
 });
