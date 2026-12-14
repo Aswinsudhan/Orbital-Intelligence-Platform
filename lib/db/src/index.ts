@@ -17,6 +17,14 @@ const isNeon = dbUrl.includes("neon.tech") || dbUrl.includes("sslmode=require") 
 export const pool = new Pool({
   connectionString: dbUrl,
   ssl: isNeon ? { rejectUnauthorized: false } : undefined,
+  keepAlive: true,
+  connectionTimeoutMillis: 15_000,
+  idleTimeoutMillis: 30_000,
+});
+
+pool.on("error", (err) => {
+  // Log only sanitized error message; never log connectionString or credentials
+  console.error("PostgreSQL pool client error:", err instanceof Error ? err.message : String(err));
 });
 
 export const db = drizzle(pool, { schema });

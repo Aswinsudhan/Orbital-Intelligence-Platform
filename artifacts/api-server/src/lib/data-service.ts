@@ -1,8 +1,7 @@
 import { db, satellitesTable, debrisTable, dataRefreshesTable } from "@workspace/db";
 import { desc, inArray, sql } from "drizzle-orm";
-import { fetchAllCatalogs, type FeedConnectionState, type FeedStatusReport } from "./celestrak";
+import { type FeedConnectionState, type FeedStatusReport } from "./celestrak";
 import { createDrizzleStorageAdapter } from "./drizzle-storage";
-import { detectCollisionEvents } from "./risk-engine";
 import { logger } from "./logger";
 import {
   buildFeedStatusSnapshot,
@@ -14,6 +13,9 @@ import {
 } from "./refresh-pipeline";
 
 export { computeUpdatedFeedReports, executeRefreshPipeline, type RefreshStorageAdapter, type RefreshSummary };
+
+export const RENDER_INGESTION_DISABLED_REASON =
+  "Catalog ingestion is disabled on the Render API; CelesTrak ingestion is delegated exclusively to the GitHub Actions ingestion worker.";
 
 let isRefreshing = false;
 let lastRefreshAt: Date | null = null;
@@ -46,20 +48,14 @@ export function getRefreshState() {
 export function startScheduler(intervalMinutes: number) {
   if (schedulerTimer) {
     clearInterval(schedulerTimer);
+    schedulerTimer = null;
   }
   schedulerIntervalMinutes = intervalMinutes;
-  const ms = intervalMinutes * 60 * 1000;
-
-  const tick = async () => {
-    logger.info({ intervalMinutes }, "Auto-sync triggered by scheduler");
-    nextRefreshAt = new Date(Date.now() + ms);
-    await performDataRefresh("scheduler");
-    nextRefreshAt = new Date(Date.now() + ms);
-  };
-
-  nextRefreshAt = new Date(Date.now() + ms);
-  schedulerTimer = setInterval(tick, ms);
-  logger.info({ intervalMinutes }, "Auto-sync scheduler started");
+  nextRefreshAt = null;
+  logger.warn(
+    { intervalMinutes },
+    "Ignored Render auto-sync scheduler start; CelesTrak ingestion is handled exclusively by the GitHub Actions worker",
+  );
 }
 
 export function stopScheduler() {
@@ -76,7 +72,7 @@ export function setNextRefresh(date: Date) {
 }
 
 export const drizzleStorageAdapter: RefreshStorageAdapter = createDrizzleStorageAdapter(db, {
-  onPostIngestionLegacyCollisions: detectCollisionEvents,
+  onPostIngestionLegacyCollisions: undefined,
 });
 
 export interface CatalogObjectCounts {
@@ -129,56 +125,18 @@ export async function getCatalogObjectCounts(): Promise<CatalogObjectCounts> {
 }
 
 export async function performDataRefresh(triggeredBy = "scheduler"): Promise<RefreshSummary> {
-  if (isRefreshing) {
-    return {
-      success: false,
-      satellitesFetched: 0,
-      debrisFetched: 0,
-      rocketBodiesFetched: 0,
-      errorMessage: "Refresh already in progress",
-    };
-  }
-
-  isRefreshing = true;
-  logger.info({ triggeredBy }, "Starting data refresh from CelesTrak");
-
-  try {
-    const summary = await executeRefreshPipeline(
-      triggeredBy,
-      () => fetchAllCatalogs(),
-      drizzleStorageAdapter,
-      feedStatusStore,
-      (date) => {
-        lastRefreshAt = date;
-      },
-    );
-    logger.info(summary, "Data refresh finished");
-    return summary;
-  } catch (err) {
-    const errorMessage = err instanceof Error ? err.message : String(err);
-    logger.error({ err }, "Data refresh failed unexpectedly");
-
-    try {
-      await drizzleStorageAdapter.logRefreshOutcome({
-        status: "error",
-        satellitesFetched: 0,
-        debrisFetched: 0,
-        rocketBodiesFetched: 0,
-        errorMessage,
-        triggeredBy,
-      });
-    } catch {}
-
-    return {
-      success: false,
-      satellitesFetched: 0,
-      debrisFetched: 0,
-      rocketBodiesFetched: 0,
-      errorMessage,
-    };
-  } finally {
-    isRefreshing = false;
-  }
+  logger.warn(
+    { triggeredBy },
+    "Rejected Render catalog refresh request; CelesTrak ingestion is delegated exclusively to the GitHub Actions worker",
+  );
+  return {
+    success: false,
+    satellitesFetched: 0,
+    debrisFetched: 0,
+    rocketBodiesFetched: 0,
+    unknownFetched: 0,
+    errorMessage: RENDER_INGESTION_DISABLED_REASON,
+  };
 }
 
 export async function hydrateSchedulerStateFromDb(): Promise<Date | null> {

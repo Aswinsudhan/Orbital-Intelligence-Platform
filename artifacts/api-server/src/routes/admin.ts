@@ -2,11 +2,10 @@ import { Router } from "express";
 import { db, dataRefreshesTable } from "@workspace/db";
 import { desc, inArray } from "drizzle-orm";
 import {
+  RENDER_INGESTION_DISABLED_REASON,
   getCatalogObjectCounts,
-  performDataRefresh,
   getRefreshState,
   getTruthfulFeedStatuses,
-  startScheduler,
   stopScheduler,
 } from "../lib/data-service";
 import { requireAdminKey } from "../middlewares/auth";
@@ -42,24 +41,15 @@ router.get("/last-update", async (req, res) => {
   }
 });
 
-router.post("/admin/refresh", requireAdminKey, async (req, res) => {
-  try {
-    const state = getRefreshState();
-    if (state.isRefreshing) {
-      res.json({ success: false, message: "Refresh already in progress", startedAt: new Date().toISOString() });
-      return;
-    }
-
-    const startedAt = new Date().toISOString();
-    performDataRefresh("manual").catch((err) => {
-      req.log.error({ err }, "Background refresh failed");
-    });
-
-    res.json({ success: true, message: "Data refresh started. This may take a few minutes.", startedAt });
-  } catch (err) {
-    req.log.error({ err }, "Failed to trigger refresh");
-    res.status(500).json({ error: "Internal server error" });
-  }
+router.post("/admin/refresh", requireAdminKey, (_req, res) => {
+  res.status(409).json({
+    success: false,
+    disabled: true,
+    ingestionOwner: "github-actions",
+    error: RENDER_INGESTION_DISABLED_REASON,
+    message: RENDER_INGESTION_DISABLED_REASON,
+    startedAt: new Date().toISOString(),
+  });
 });
 
 router.get("/admin/status", async (req, res) => {
@@ -78,6 +68,9 @@ router.get("/admin/status", async (req, res) => {
       schedulerRunning: state.schedulerRunning,
       isRefreshing: state.isRefreshing,
       schedulerIntervalMinutes: state.schedulerIntervalMinutes,
+      ingestionOwner: "github-actions",
+      renderIngestionEnabled: false,
+      ingestionDelegationNote: RENDER_INGESTION_DISABLED_REASON,
       lastRefresh: lastSuccessAt ? lastSuccessAt.toISOString() : null,
       nextRefresh: state.nextRefreshAt?.toISOString() ?? null,
       dataSourceStatus,
@@ -90,25 +83,24 @@ router.get("/admin/status", async (req, res) => {
   }
 });
 
-router.post("/admin/scheduler/enable", requireAdminKey, (req, res) => {
-  const raw = req.body?.intervalMinutes;
-  const intervalMinutes = Number(raw);
-  if (!intervalMinutes || intervalMinutes < 5 || intervalMinutes > 1440) {
-    res.status(400).json({ error: "intervalMinutes must be between 5 and 1440" });
-    return;
-  }
-  startScheduler(intervalMinutes);
-  const state = getRefreshState();
-  res.json({
-    success: true,
-    message: `Auto-sync enabled every ${intervalMinutes} minute(s)`,
-    nextRefresh: state.nextRefreshAt?.toISOString() ?? null,
+router.post("/admin/scheduler/enable", requireAdminKey, (_req, res) => {
+  res.status(409).json({
+    success: false,
+    disabled: true,
+    ingestionOwner: "github-actions",
+    error: RENDER_INGESTION_DISABLED_REASON,
+    message: RENDER_INGESTION_DISABLED_REASON,
   });
 });
 
 router.post("/admin/scheduler/disable", requireAdminKey, (_req, res) => {
   stopScheduler();
-  res.json({ success: true, message: "Auto-sync scheduler disabled" });
+  res.json({
+    success: true,
+    disabled: true,
+    ingestionOwner: "github-actions",
+    message: "Auto-sync scheduler is disabled on Render; CelesTrak ingestion is delegated to GitHub Actions.",
+  });
 });
 
 export default router;

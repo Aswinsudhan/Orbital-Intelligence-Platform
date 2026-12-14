@@ -44,11 +44,19 @@ router.get("/", async (req, res) => {
         missDistanceKm: c.missDistanceKm,
         riskLevel: c.riskLevel,
         predictedTime: c.predictedTime?.toISOString() ?? null,
-        probability: c.probability,
+        probability: c.probability ?? null,
+        isVerified: false,
+        verificationStatus: "unverified_legacy",
       })),
       total: data.length,
       highRiskCount: highRisk[0]?.count ?? 0,
       criticalCount: critical[0]?.count ?? 0,
+      isVerified: false,
+      verificationStatus: "unverified_legacy",
+      covarianceAvailable: false,
+      methodology: "legacy_unverified_pre_sgp4",
+      disclaimer:
+        "Legacy collision_events records predate SGP4 conjunction screening and lack covariance data; collision probabilities are unverified.",
     });
   } catch (err) {
     req.log.error({ err }, "Failed to list collisions");

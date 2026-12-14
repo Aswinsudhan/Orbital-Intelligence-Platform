@@ -62,6 +62,7 @@ router.get("/overview", async (req, res) => {
       lastRefresh: latestHistory[0]?.recordedAt?.toISOString() ?? null,
       orbitBreakdown,
       recentCollisionWarnings: collisionWarnings[0]?.count ?? 0,
+      collisionWarningsVerified: false,
     });
   } catch (err) {
     req.log.error({ err }, "Failed to get analytics overview");

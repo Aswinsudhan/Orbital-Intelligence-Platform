@@ -2,8 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { EventEmitter } from "node:events";
 import { fetchAllCatalogs, fetchGroup3le, fetchGroupJson } from "../lib/celestrak";
-import { withPgAdvisoryLock, type AdvisoryLockPool } from "../lib/advisory-lock";
+import {
+  OIP_INGESTION_LOCK_KEY,
+  withPgAdvisoryLock,
+  type AdvisoryLockPool,
+} from "../lib/advisory-lock";
 import {
   parseWorkerCliArgs,
   runWorkerIngestion,
@@ -445,5 +450,314 @@ test("runWorkerIngestion rejects pooled INGESTOR_DATABASE_URL before importing D
     else delete process.env.INGESTOR_DATABASE_URL;
     if (prevDb !== undefined) process.env.DATABASE_URL = prevDb;
     else delete process.env.DATABASE_URL;
+  }
+});
+
+test("Phase 2.3.9.1: Fetch precedes lock acquisition and dry-run remains isolated from DB", async () => {
+  const sequence: string[] = [];
+
+  const mockFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("GROUP=stations") && url.includes("FORMAT=json")) {
+      sequence.push("fetch_stations");
+      return new Response(JSON.stringify([VALID_OMM_STATION]), { status: 200 });
+    }
+    return new Response("[]", { status: 200 });
+  };
+
+  let closed = false;
+  const mockAdapter: RefreshStorageAdapter = {
+    upsertSatelliteBatch: async (chunk) => {
+      sequence.push("db_upsert_satellites");
+      return chunk.length;
+    },
+    upsertDebrisBatch: async () => ({ debris: 0, rocketBodies: 0, unknown: 0 }),
+    upsertSpaceObjectsBatch: async (chunk) => {
+      sequence.push("db_upsert_space_objects");
+      return chunk.length;
+    },
+    insertTleHistoryBatch: async (chunk) => {
+      sequence.push("db_insert_tle_history");
+      return chunk.length;
+    },
+    recordCongestionShellSnapshots: async (rows) => rows.length,
+    recordCongestionSnapshot: async () => {},
+    runPostIngestionAnalysis: async () => {},
+    logRefreshOutcome: async () => {
+      sequence.push("db_log_refresh");
+    },
+  };
+
+  const outcome = await runWorkerIngestion({
+    dryRun: false,
+    fetchFn: mockFetch,
+    fetchOptions: { concurrency: 1, interGroupDelayMs: 0, maxRetries: 0 },
+    databaseAdapterFactory: async () => {
+      sequence.push("db_adapter_created");
+      return {
+        pool: {
+          async connect() {
+            sequence.push("db_pool_connect");
+            return {
+              async query(q) {
+                if (q.includes("pg_try_advisory_lock")) {
+                  sequence.push("db_lock_acquired");
+                  return { rows: [{ acquired: true }] };
+                }
+                if (q.includes("pg_advisory_unlock")) {
+                  sequence.push("db_lock_released");
+                }
+                return { rows: [] };
+              },
+              release() {
+                sequence.push("db_client_released");
+              },
+            };
+          },
+        },
+        storage: mockAdapter,
+        close: async () => {
+          closed = true;
+        },
+      };
+    },
+  });
+
+  assert.equal(outcome.lockAcquired, true);
+  assert.equal(closed, true);
+  assert.ok(outcome.historicalCounts);
+  assert.equal(outcome.historicalCounts.spaceObjectsPrepared, 1);
+
+  const fetchIdx = sequence.indexOf("fetch_stations");
+  const lockIdx = sequence.indexOf("db_lock_acquired");
+  const writeIdx = sequence.indexOf("db_upsert_space_objects");
+  const unlockIdx = sequence.indexOf("db_lock_released");
+  assert.ok(fetchIdx >= 0 && lockIdx > fetchIdx, "HTTP fetches must complete before acquiring DB advisory lock");
+  assert.ok(writeIdx > lockIdx && unlockIdx > writeIdx, "DB writes must execute inside the lock window");
+});
+
+test("Phase 2.3.9.1: Shared advisory lock enforces mutual exclusion, rejects poolers, handles unlock errors, and aborts on lost lock", async () => {
+  // 1. Pooled URL directly on pool.options must be rejected
+  await assert.rejects(
+    withPgAdvisoryLock(
+      {
+        options: { connectionString: "postgresql://u:secret@ep-demo-pooler.aws.neon.tech/neondb?sslmode=require" },
+        async connect() {
+          throw new Error("should not connect");
+        },
+      },
+      OIP_INGESTION_LOCK_KEY,
+      async () => "never",
+    ),
+    /Transaction-pooled PostgreSQL connections/,
+  );
+
+  // 2. Concurrent execution against shared lock state permits only one holder at a time
+  let lockHeldInDb = false;
+  const sharedPool: AdvisoryLockPool = {
+    async connect() {
+      let ownsLock = false;
+      return {
+        async query(sqlText) {
+          if (sqlText.includes("pg_try_advisory_lock")) {
+            if (lockHeldInDb) return { rows: [{ acquired: false }] };
+            lockHeldInDb = true;
+            ownsLock = true;
+            return { rows: [{ acquired: true }] };
+          }
+          if (sqlText.includes("pg_advisory_unlock") && ownsLock) {
+            lockHeldInDb = false;
+            ownsLock = false;
+          }
+          return { rows: [] };
+        },
+        release() {},
+      };
+    },
+  };
+
+  let releaseFirst!: () => void;
+  const firstEntered = new Promise<void>((resolve) => {
+    void withPgAdvisoryLock(sharedPool, OIP_INGESTION_LOCK_KEY, async () => {
+      resolve();
+      await new Promise<void>((done) => {
+        releaseFirst = done;
+      });
+    });
+  });
+
+  await firstEntered;
+  const concurrentSecond = await withPgAdvisoryLock(sharedPool, OIP_INGESTION_LOCK_KEY, async () => {
+    throw new Error("Second concurrent holder must never run");
+  });
+  assert.equal(concurrentSecond.acquired, false);
+  releaseFirst();
+
+  // 3. Unlock failure calls release(true) so broken socket is destroyed
+  const releaseArgs: Array<unknown> = [];
+  const unlockFailPool: AdvisoryLockPool = {
+    async connect() {
+      return {
+        async query(sqlText) {
+          if (sqlText.includes("pg_try_advisory_lock")) return { rows: [{ acquired: true }] };
+          if (sqlText.includes("pg_advisory_unlock")) throw new Error("socket closed before unlock");
+          return { rows: [] };
+        },
+        release(destroyArg?: boolean | Error) {
+          releaseArgs.push(destroyArg);
+        },
+      };
+    },
+  };
+
+  const resUnlockErr = await withPgAdvisoryLock(unlockFailPool, OIP_INGESTION_LOCK_KEY, async () => "ok");
+  assert.equal(resUnlockErr.acquired, true);
+  assert.equal(releaseArgs[0], true, "Broken/unlock-failed client must pass destroy=true to release()");
+
+  // 4. Mid-run socket disconnect / lost lock prevents further DB persistence calls
+  const emitterClient = new EventEmitter() as EventEmitter & {
+    query: (q: string) => Promise<{ rows: Array<Record<string, unknown>> }>;
+    release: (d?: boolean | Error) => void;
+  };
+  let dropReleaseArg: unknown;
+  emitterClient.query = async (q: string) => {
+    if (q.includes("pg_try_advisory_lock")) return { rows: [{ acquired: true }] };
+    return { rows: [] };
+  };
+  emitterClient.release = (d?: boolean | Error) => {
+    dropReleaseArg = d;
+  };
+
+  let debrisWriteAttempted = false;
+  await assert.rejects(
+    runWorkerIngestion({
+      dryRun: false,
+      fetchFn: async (input) => {
+        if (String(input).includes("GROUP=stations")) {
+          return new Response(JSON.stringify([VALID_OMM_STATION]), { status: 200 });
+        }
+        return new Response("[]", { status: 200 });
+      },
+      fetchOptions: { concurrency: 1, interGroupDelayMs: 0, maxRetries: 0 },
+      databaseAdapterFactory: async () => ({
+        pool: {
+          async connect() {
+            return emitterClient;
+          },
+        },
+        storage: {
+          upsertSatelliteBatch: async () => {
+            // Simulate socket disconnect mid-run before subsequent writes
+            emitterClient.emit("error", new Error("ECONNRESET"));
+            return 1;
+          },
+          upsertDebrisBatch: async () => {
+            debrisWriteAttempted = true;
+            return { debris: 0, rocketBodies: 0, unknown: 0 };
+          },
+          upsertSpaceObjectsBatch: async () => 1,
+          insertTleHistoryBatch: async () => 1,
+          recordCongestionSnapshot: async () => {
+            debrisWriteAttempted = true;
+          },
+          runPostIngestionAnalysis: async () => {},
+          logRefreshOutcome: async () => {},
+        },
+        close: async () => {},
+      }),
+    }),
+    /advisory lock was lost/i,
+  );
+  assert.equal(debrisWriteAttempted, false, "Lost lock must abort subsequent persistence steps immediately");
+  assert.equal(dropReleaseArg, true);
+  assert.equal(emitterClient.listenerCount("error"), 0, "Client listeners must be cleaned up in finally");
+});
+
+test("Phase 2.3.9.1: Render ingestion is isolated, admin status stays accurate, and legacy detectCollisionEvents is disabled", async () => {
+  const prevDbUrl = process.env.DATABASE_URL;
+  if (!process.env.DATABASE_URL) {
+    process.env.DATABASE_URL = "postgres://test:test@127.0.0.1:5432/oip_test";
+  }
+
+  try {
+    const {
+      RENDER_INGESTION_DISABLED_REASON,
+      getRefreshState,
+      getTruthfulFeedStatuses,
+      performDataRefresh,
+      startScheduler,
+    } = await import("../lib/data-service");
+    const { detectCollisionEvents } = await import("../lib/risk-engine");
+
+    startScheduler(15);
+    const state = getRefreshState();
+    assert.equal(state.schedulerRunning, false, "Render scheduler must remain disabled");
+    assert.equal(state.isRefreshing, false);
+    assert.equal(state.nextRefreshAt, null);
+
+    const refreshRes = await performDataRefresh("manual");
+    assert.equal(refreshRes.success, false);
+    assert.equal(refreshRes.errorMessage, RENDER_INGESTION_DISABLED_REASON);
+
+    // Truthful status reporting must stay intact
+    const feedSnapshot = getTruthfulFeedStatuses(new Date("2026-12-14T12:00:00Z"), null);
+    assert.equal(Object.keys(feedSnapshot.dataSourceStatus).length, 8);
+
+    // Legacy detectCollisionEvents() must be a safe no-op with zero Math.random()
+    await detectCollisionEvents();
+    const riskEngineSrc = fs
+      .readFileSync(path.resolve(process.cwd(), "src", "lib", "risk-engine.ts"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "");
+    assert.equal(riskEngineSrc.includes("Math.random"), false);
+
+    const dataServiceSrc = fs
+      .readFileSync(path.resolve(process.cwd(), "src", "lib", "data-service.ts"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "");
+    assert.equal(dataServiceSrc.includes("detectCollisionEvents"), false);
+    assert.equal(dataServiceSrc.includes("fetchAllCatalogs"), false);
+
+    // Legacy collision routes must explicitly mark unverified provenance
+    for (const rel of ["collisions.ts", "risk.ts"]) {
+      const routeSrc = fs.readFileSync(path.resolve(process.cwd(), "src", "routes", rel), "utf8");
+      assert.match(routeSrc, /isVerified:\s*false/);
+      assert.match(routeSrc, /verificationStatus:\s*"unverified_legacy"/);
+      assert.match(routeSrc, /covarianceAvailable:\s*false/);
+    }
+  } finally {
+    if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = prevDbUrl;
+  }
+});
+
+test("Phase 2.3.9.1: Dry-run executes without DATABASE_URL and never loads @workspace/db", async () => {
+  const prevIngestor = process.env.INGESTOR_DATABASE_URL;
+  const prevTestDb = process.env.INGEST_TEST_DATABASE_URL;
+  const prevDb = process.env.DATABASE_URL;
+  delete process.env.INGESTOR_DATABASE_URL;
+  delete process.env.INGEST_TEST_DATABASE_URL;
+  delete process.env.DATABASE_URL;
+
+  try {
+    const out = await runWorkerIngestion({
+      dryRun: true,
+      fetchFn: async () => new Response("[]", { status: 200 }),
+      fetchOptions: { concurrency: 1, interGroupDelayMs: 0, maxRetries: 0 },
+    });
+    assert.equal(out.mode, "dry_run");
+    assert.equal(out.lockAcquired, false);
+    assert.equal(out.summary?.success, false);
+
+    // Ensure @workspace/db static/dynamic dependency stays absent from worker dry-run path
+    const workerLibSrc = fs
+      .readFileSync(path.resolve(process.cwd(), "src", "lib", "worker-ingest.ts"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "");
+    assert.equal(
+      workerLibSrc.indexOf("import(\"@workspace/db\")") > workerLibSrc.indexOf("if (dryRun)"),
+      true,
+    );
+  } finally {
+    if (prevIngestor !== undefined) process.env.INGESTOR_DATABASE_URL = prevIngestor;
+    if (prevTestDb !== undefined) process.env.INGEST_TEST_DATABASE_URL = prevTestDb;
+    if (prevDb !== undefined) process.env.DATABASE_URL = prevDb;
   }
 });

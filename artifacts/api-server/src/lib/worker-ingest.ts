@@ -2,8 +2,11 @@ import { fetchAllCatalogs, type FetchCatalogsOptions } from "./celestrak";
 import { logger } from "./logger";
 import {
   OIP_INGESTION_LOCK_KEY,
+  validateSessionDatabaseUrl,
   withPgAdvisoryLock,
+  type AdvisoryLockContext,
   type AdvisoryLockPool,
+  type DatabaseUrlValidationResult,
 } from "./advisory-lock";
 import {
   buildHistoricalRecordsFromCatalog,
@@ -13,6 +16,8 @@ import {
   type RefreshSummary,
 } from "./refresh-pipeline";
 import type { FeedStatusReport } from "./celestrak";
+
+export { validateSessionDatabaseUrl, type DatabaseUrlValidationResult };
 
 export interface WorkerIngestionOptions {
   dryRun?: boolean;
@@ -41,66 +46,6 @@ export interface WorkerIngestionOutcome {
   } | null;
 }
 
-export interface DatabaseUrlValidationResult {
-  valid: boolean;
-  reason?: string;
-}
-
-/**
- * Validates that a PostgreSQL connection string is syntactically valid and points to a
- * direct/session-mode endpoint (rejecting Neon `-pooler` transaction-pooling hostnames),
- * returning strictly sanitized error messages with zero credentials or full URLs exposed.
- */
-export function validateSessionDatabaseUrl(
-  rawUrl: string | null | undefined,
-): DatabaseUrlValidationResult {
-  const trimmed = typeof rawUrl === "string" ? rawUrl.trim() : "";
-  if (!trimmed) {
-    return {
-      valid: false,
-      reason: "Database ingestion URL is missing or empty; provide a direct PostgreSQL URI.",
-    };
-  }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return {
-      valid: false,
-      reason: "Malformed PostgreSQL connection URL; expected a valid postgres:// or postgresql:// URI.",
-    };
-  }
-
-  const protocol = parsed.protocol.toLowerCase();
-  if (protocol !== "postgres:" && protocol !== "postgresql:") {
-    return {
-      valid: false,
-      reason: "Unsupported database URL scheme; expected postgres:// or postgresql://.",
-    };
-  }
-
-  const host = parsed.hostname.trim().toLowerCase();
-  if (!host) {
-    return {
-      valid: false,
-      reason: "Malformed PostgreSQL connection URL: missing hostname.",
-    };
-  }
-
-  const isNeonPooler = host.includes("-pooler.") || host.endsWith("-pooler");
-  const hasPgBouncerParam = parsed.searchParams.get("pgbouncer")?.toLowerCase() === "true";
-  if (isNeonPooler || hasPgBouncerParam) {
-    return {
-      valid: false,
-      reason:
-        "Transaction-pooled PostgreSQL connections ('-pooler' / pgbouncer) are rejected; provide a direct/unpooled session-mode connection string so pg_try_advisory_lock remains pinned to one session.",
-    };
-  }
-
-  return { valid: true };
-}
-
 export const DEFAULT_WORKER_FETCH_OPTIONS: FetchCatalogsOptions = {
   concurrency: 1,
   interGroupDelayMs: 350,
@@ -109,12 +54,72 @@ export const DEFAULT_WORKER_FETCH_OPTIONS: FetchCatalogsOptions = {
   retryBaseDelayMs: 2000,
 };
 
+function guardStorageWithLock(
+  storage: RefreshStorageAdapter,
+  lockCtx: AdvisoryLockContext,
+): RefreshStorageAdapter {
+  const ensureActive = () => {
+    if (lockCtx.isLockLost()) {
+      throw new Error("PostgreSQL advisory lock was lost; aborting remaining persistence.");
+    }
+  };
+
+  return {
+    upsertSatelliteBatch: async (chunk) => {
+      ensureActive();
+      return storage.upsertSatelliteBatch(chunk);
+    },
+    upsertDebrisBatch: async (chunk) => {
+      ensureActive();
+      return storage.upsertDebrisBatch(chunk);
+    },
+    upsertSpaceObjectsBatch: storage.upsertSpaceObjectsBatch
+      ? async (chunk) => {
+          ensureActive();
+          return storage.upsertSpaceObjectsBatch!(chunk);
+        }
+      : undefined,
+    insertTleHistoryBatch: storage.insertTleHistoryBatch
+      ? async (chunk) => {
+          ensureActive();
+          return storage.insertTleHistoryBatch!(chunk);
+        }
+      : undefined,
+    recordCongestionShellSnapshots: storage.recordCongestionShellSnapshots
+      ? async (rows) => {
+          ensureActive();
+          return storage.recordCongestionShellSnapshots!(rows);
+        }
+      : undefined,
+    detectAndRecordAnomalies: storage.detectAndRecordAnomalies
+      ? async (noradIds, detectedAt) => {
+          ensureActive();
+          return storage.detectAndRecordAnomalies!(noradIds, detectedAt);
+        }
+      : undefined,
+    recordCongestionSnapshot: async (counts) => {
+      ensureActive();
+      return storage.recordCongestionSnapshot(counts);
+    },
+    runPostIngestionAnalysis: async () => {
+      ensureActive();
+      return storage.runPostIngestionAnalysis();
+    },
+    logRefreshOutcome: async (entry) => {
+      ensureActive();
+      return storage.logRefreshOutcome(entry);
+    },
+  };
+}
+
 /**
  * Executes a single isolated OIP orbital catalog ingestion cycle.
  * - In dry-run mode: fetches and validates catalogs without connecting to PostgreSQL.
- * - In persist mode: acquires a session-level PostgreSQL advisory lock, runs `executeRefreshPipeline`,
- *   updates deterministic congestion indices ONLY (never invoking legacy `detectCollisionEvents()`),
- *   and preserves all append-only historical guarantees.
+ * - In persist mode:
+ *   1) Validates direct session-mode DB URI upfront (fail fast before external calls),
+ *   2) Fetches & validates all CelesTrak catalogs outside any database lock,
+ *   3) Acquires shared session advisory lock (key 20261211), verifies lock health,
+ *      persists prepared deterministic records, and always releases lock & pool cleanly.
  */
 export async function runWorkerIngestion(
   options: WorkerIngestionOptions = {},
@@ -175,15 +180,8 @@ export async function runWorkerIngestion(
     };
   }
 
-  let backend: {
-    pool: AdvisoryLockPool;
-    storage: RefreshStorageAdapter;
-    close: () => Promise<void>;
-  };
-
-  if (options.databaseAdapterFactory) {
-    backend = await options.databaseAdapterFactory();
-  } else {
+  let validatedIngestUrl: string | null = null;
+  if (!options.databaseAdapterFactory) {
     const ingestUrl =
       process.env.INGESTOR_DATABASE_URL?.trim() ||
       process.env.INGEST_TEST_DATABASE_URL?.trim() ||
@@ -199,9 +197,24 @@ export async function runWorkerIngestion(
     if (!urlValidation.valid) {
       throw new Error(urlValidation.reason ?? "Invalid PostgreSQL connection URL.");
     }
+    validatedIngestUrl = ingestUrl;
+  }
 
-    if (!process.env.DATABASE_URL?.trim()) {
-      process.env.DATABASE_URL = ingestUrl;
+  // Step 1-3: Fetch, validate orbital elements, and pre-stage deterministic data before holding DB lock
+  const catalog = await fetchAllCatalogs(fetchFn, referenceUtc, fetchOptions);
+  const preparedHistorical = buildHistoricalRecordsFromCatalog(catalog, referenceUtc);
+
+  let backend: {
+    pool: AdvisoryLockPool;
+    storage: RefreshStorageAdapter;
+    close: () => Promise<void>;
+  };
+
+  if (options.databaseAdapterFactory) {
+    backend = await options.databaseAdapterFactory();
+  } else {
+    if (!process.env.DATABASE_URL?.trim() && validatedIngestUrl) {
+      process.env.DATABASE_URL = validatedIngestUrl;
     }
 
     const [{ db, pool }, { createDrizzleStorageAdapter }] = await Promise.all([
@@ -221,15 +234,18 @@ export async function runWorkerIngestion(
   }
 
   try {
+    // Step 4-6: Acquire shared session-level advisory lock strictly around persistence
     const lockOutcome = await withPgAdvisoryLock(
       backend.pool,
       OIP_INGESTION_LOCK_KEY,
-      async () => {
+      async (lockCtx) => {
+        await lockCtx.assertLockHeld();
         logger.info({ triggeredBy }, "Acquired advisory lock; starting persisted OIP worker ingestion");
+        const guardedStorage = guardStorageWithLock(backend.storage, lockCtx);
         return executeRefreshPipeline(
           triggeredBy,
-          () => fetchAllCatalogs(fetchFn, referenceUtc, fetchOptions),
-          backend.storage,
+          async () => catalog,
+          guardedStorage,
           feedStore,
         );
       },
@@ -274,7 +290,11 @@ export async function runWorkerIngestion(
       skippedDueToLock: false,
       summary,
       feedReports: reports,
-      historicalCounts: null,
+      historicalCounts: {
+        spaceObjectsPrepared: preparedHistorical.spaceObjects.length,
+        tleHistoryPrepared: preparedHistorical.tleHistory.length,
+        snapshotObjectsPrepared: preparedHistorical.snapshotObjects.length,
+      },
     };
   } finally {
     await backend.close();

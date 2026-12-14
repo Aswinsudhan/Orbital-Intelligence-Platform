@@ -391,7 +391,21 @@ test("Admin router endpoints (/refresh, /scheduler/enable, /scheduler/disable) r
       assert.equal(resWrong.status, 401, `Expected 401 on ${endpoint} with wrong X-Admin-Key`);
     }
 
-    // 3. Valid X-Admin-Key succeeds on scheduler enable/disable
+    // 3. Valid X-Admin-Key on refresh / scheduler enable returns 409 delegation (Render is read-only), while disable succeeds
+    const refreshRes = await fetch(`${baseUrl}/api/admin/refresh`, {
+      method: "POST",
+      headers: { "X-Admin-Key": "phase1-test-admin-secret" },
+    });
+    assert.equal(refreshRes.status, 409);
+    const refreshJson = (await refreshRes.json()) as {
+      success: boolean;
+      disabled?: boolean;
+      ingestionOwner?: string;
+    };
+    assert.equal(refreshJson.success, false);
+    assert.equal(refreshJson.disabled, true);
+    assert.equal(refreshJson.ingestionOwner, "github-actions");
+
     const enableRes = await fetch(`${baseUrl}/api/admin/scheduler/enable`, {
       method: "POST",
       headers: {
@@ -400,9 +414,15 @@ test("Admin router endpoints (/refresh, /scheduler/enable, /scheduler/disable) r
       },
       body: JSON.stringify({ intervalMinutes: 30 }),
     });
-    assert.equal(enableRes.status, 200);
-    const enableJson = (await enableRes.json()) as { success: boolean };
-    assert.equal(enableJson.success, true);
+    assert.equal(enableRes.status, 409);
+    const enableJson = (await enableRes.json()) as {
+      success: boolean;
+      disabled?: boolean;
+      ingestionOwner?: string;
+    };
+    assert.equal(enableJson.success, false);
+    assert.equal(enableJson.disabled, true);
+    assert.equal(enableJson.ingestionOwner, "github-actions");
 
     const disableRes = await fetch(`${baseUrl}/api/admin/scheduler/disable`, {
       method: "POST",
