@@ -12,6 +12,7 @@ import {
   type RefreshSummary,
 } from "./refresh-pipeline";
 
+// Retained for existing test suites (`phase1.test.ts`, `phase2.test.ts`); Render routes never call `executeRefreshPipeline`.
 export { computeUpdatedFeedReports, executeRefreshPipeline, type RefreshStorageAdapter, type RefreshSummary };
 
 export const RENDER_INGESTION_DISABLED_REASON =
@@ -71,6 +72,7 @@ export function setNextRefresh(date: Date) {
   nextRefreshAt = date;
 }
 
+// Retained for live DB integration tests (`live-postgres.integration.ts`); Render ingestion paths never invoke this adapter.
 export const drizzleStorageAdapter: RefreshStorageAdapter = createDrizzleStorageAdapter(db, {
   onPostIngestionLegacyCollisions: undefined,
 });

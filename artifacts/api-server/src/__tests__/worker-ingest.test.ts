@@ -2,10 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { EventEmitter } from "node:events";
 import { fetchAllCatalogs, fetchGroup3le, fetchGroupJson } from "../lib/celestrak";
 import {
   OIP_INGESTION_LOCK_KEY,
+  getAdvisoryLockTag,
   withPgAdvisoryLock,
   type AdvisoryLockPool,
 } from "../lib/advisory-lock";
@@ -666,7 +668,7 @@ test("Phase 2.3.9.1: Shared advisory lock enforces mutual exclusion, rejects poo
         close: async () => {},
       }),
     }),
-    /advisory lock was lost/i,
+    /advisory lock (was lost|connection was lost|is no longer held)/i,
   );
   assert.equal(debrisWriteAttempted, false, "Lost lock must abort subsequent persistence steps immediately");
   assert.equal(dropReleaseArg, true);
@@ -760,4 +762,205 @@ test("Phase 2.3.9.1: Dry-run executes without DATABASE_URL and never loads @work
     if (prevTestDb !== undefined) process.env.INGEST_TEST_DATABASE_URL = prevTestDb;
     if (prevDb !== undefined) process.env.DATABASE_URL = prevDb;
   }
+});
+
+test("Phase 2.3.9.1.1: getAdvisoryLockTag splits 64-bit lock keys into exact PostgreSQL pg_locks classid/objid/objsubid", () => {
+  assert.deepStrictEqual(getAdvisoryLockTag(OIP_INGESTION_LOCK_KEY), {
+    classId: 0,
+    objId: 20261211,
+    objSubId: 1,
+  });
+
+  // High-bit 64-bit key verification: (2 << 32) | 5
+  assert.deepStrictEqual(getAdvisoryLockTag((2n << 32n) | 5n), {
+    classId: 2,
+    objId: 5,
+    objSubId: 1,
+  });
+});
+
+test("Phase 2.3.9.1.1: Healthy application exceptions unlock and release(false), while broken sockets destroy via release(true)", async () => {
+  // 1. Application exception on a healthy socket: MUST unlock and call release(false)
+  const healthyQueries: string[] = [];
+  const healthyReleaseArgs: Array<unknown> = [];
+  const healthyPool: AdvisoryLockPool = {
+    async connect() {
+      return {
+        async query(sqlText) {
+          healthyQueries.push(sqlText);
+          if (sqlText.includes("pg_try_advisory_lock")) return { rows: [{ acquired: true }] };
+          return { rows: [] };
+        },
+        release(destroyArg?: boolean | Error) {
+          healthyReleaseArgs.push(destroyArg);
+        },
+      };
+    },
+  };
+
+  await assert.rejects(
+    withPgAdvisoryLock(healthyPool, OIP_INGESTION_LOCK_KEY, async () => {
+      throw new Error("application validation exception");
+    }),
+    /application validation exception/,
+  );
+
+  assert.equal(healthyQueries.length, 2);
+  assert.ok(healthyQueries[1].includes("pg_advisory_unlock"));
+  assert.equal(healthyReleaseArgs[0], false, "Healthy socket after app error must call release(false)");
+
+  // 2. Broken socket (client 'error' event): MUST skip unlock and call release(true)
+  const brokenQueries: string[] = [];
+  const brokenReleaseArgs: Array<unknown> = [];
+  const brokenClient = new EventEmitter() as EventEmitter & {
+    query: (sqlText: string) => Promise<{ rows: Array<Record<string, unknown>> }>;
+    release: (destroyArg?: boolean | Error) => void;
+  };
+  brokenClient.query = async (sqlText) => {
+    brokenQueries.push(sqlText);
+    if (sqlText.includes("pg_try_advisory_lock")) return { rows: [{ acquired: true }] };
+    return { rows: [] };
+  };
+  brokenClient.release = (destroyArg?: boolean | Error) => {
+    brokenReleaseArgs.push(destroyArg);
+  };
+
+  await assert.rejects(
+    withPgAdvisoryLock(
+      { async connect() { return brokenClient; } },
+      OIP_INGESTION_LOCK_KEY,
+      async () => {
+        brokenClient.emit("error", new Error("connection terminated unexpectedly"));
+        throw new Error("downstream write aborted");
+      },
+    ),
+    /downstream write aborted/,
+  );
+
+  assert.equal(brokenQueries.length, 1, "Broken socket must skip dead pg_advisory_unlock query");
+  assert.equal(brokenReleaseArgs[0], true, "Broken socket must pass destroy=true to release()");
+});
+
+test("Phase 2.3.9.1.1: Async pg_locks check verifies (classid, objid, objsubid) and blocks subsequent batches on lock loss", async () => {
+  const lockCheckCalls: Array<{ sql: string; params?: unknown[] }> = [];
+  let lockCurrentlyHeld = true;
+  let tleBatchExecuted = false;
+  let satelliteBatchExecuted = false;
+  const releaseArgs: Array<unknown> = [];
+
+  await assert.rejects(
+    runWorkerIngestion({
+      dryRun: false,
+      fetchFn: async (input) => {
+        if (String(input).includes("GROUP=stations")) {
+          return new Response(JSON.stringify([VALID_OMM_STATION]), { status: 200 });
+        }
+        return new Response("[]", { status: 200 });
+      },
+      fetchOptions: { concurrency: 1, interGroupDelayMs: 0, maxRetries: 0 },
+      databaseAdapterFactory: async () => ({
+        pool: {
+          async connect() {
+            return {
+              async query(sqlText, params) {
+                if (sqlText.includes("pg_try_advisory_lock")) {
+                  return { rows: [{ acquired: true }] };
+                }
+                if (sqlText.includes("FROM pg_locks")) {
+                  lockCheckCalls.push({ sql: sqlText, params });
+                  return { rows: [{ held: lockCurrentlyHeld }] };
+                }
+                if (sqlText.includes("pg_advisory_unlock")) {
+                  throw new Error("should not unlock when lock ownership was already lost");
+                }
+                return { rows: [] };
+              },
+              release(destroyArg?: boolean | Error) {
+                releaseArgs.push(destroyArg);
+              },
+            };
+          },
+        },
+        storage: {
+          upsertSpaceObjectsBatch: async () => {
+            // Simulate external lock loss without a TCP socket error between batches
+            lockCurrentlyHeld = false;
+            return 1;
+          },
+          insertTleHistoryBatch: async () => {
+            tleBatchExecuted = true;
+            return 1;
+          },
+          upsertSatelliteBatch: async () => {
+            satelliteBatchExecuted = true;
+            return 1;
+          },
+          upsertDebrisBatch: async () => ({ debris: 0, rocketBodies: 0, unknown: 0 }),
+          recordCongestionSnapshot: async () => {},
+          runPostIngestionAnalysis: async () => {},
+          logRefreshOutcome: async () => {},
+        },
+        close: async () => {},
+      }),
+    }),
+    /advisory lock is no longer held/i,
+  );
+
+  // One upfront assertLockHeld + one before upsertSpaceObjectsBatch + one before insertTleHistoryBatch (which fails)
+  assert.ok(lockCheckCalls.length >= 3);
+  assert.match(lockCheckCalls[0].sql, /classid\s*=\s*\$1::oid/i);
+  assert.match(lockCheckCalls[0].sql, /objid\s*=\s*\$2::oid/i);
+  assert.match(lockCheckCalls[0].sql, /objsubid\s*=\s*\$3/i);
+  assert.deepStrictEqual(lockCheckCalls[0].params, [0, OIP_INGESTION_LOCK_KEY, 1]);
+  assert.equal(tleBatchExecuted, false, "Subsequent tle_history batch must not execute after lock loss");
+  assert.equal(satelliteBatchExecuted, false, "Subsequent satellites batch must not execute after lock loss");
+  assert.equal(releaseArgs[0], false, "Healthy session that lost lock externally returns socket cleanly");
+});
+
+test("Phase 2.3.9.1.1: OpenAPI /admin/refresh documents HTTP 409 RefreshDisabledResult matching runtime payload", async () => {
+  const repoRoot = path.resolve(process.cwd(), "..", "..");
+  const openapiPath = path.join(repoRoot, "lib", "api-spec", "openapi.yaml");
+  const yamlDir = fs.readdirSync(path.join(repoRoot, "node_modules", ".pnpm")).find((d) => d.startsWith("yaml@"));
+  assert.ok(yamlDir, "yaml parser package must exist in node_modules/.pnpm");
+  const { parse } = await import(
+    pathToFileURL(
+      path.join(repoRoot, "node_modules", ".pnpm", yamlDir, "node_modules", "yaml", "dist", "index.js"),
+    ).href
+  );
+
+  const spec = parse(fs.readFileSync(openapiPath, "utf8")) as {
+    paths: Record<string, { post?: { responses?: Record<string, { content?: { "application/json"?: { schema?: { $ref?: string } } } }> } }>;
+    components: { schemas: Record<string, { required?: string[]; properties?: Record<string, unknown> }> };
+  };
+
+  const refreshPost = spec.paths["/admin/refresh"]?.post;
+  assert.ok(refreshPost?.responses?.["409"], "OpenAPI /admin/refresh must document HTTP 409");
+  assert.equal(refreshPost?.responses?.["200"], undefined, "OpenAPI /admin/refresh must not falsely claim 200");
+  assert.equal(
+    refreshPost.responses["409"]?.content?.["application/json"]?.schema?.$ref,
+    "#/components/schemas/RefreshDisabledResult",
+  );
+
+  const conflictSchema = spec.components.schemas.RefreshDisabledResult;
+  assert.deepStrictEqual(conflictSchema?.required, [
+    "success",
+    "disabled",
+    "ingestionOwner",
+    "error",
+    "message",
+    "startedAt",
+  ]);
+
+  const { TriggerRefreshConflictResponse } = await import("@workspace/api-zod");
+  const parsed = TriggerRefreshConflictResponse.parse({
+    success: false,
+    disabled: true,
+    ingestionOwner: "github-actions",
+    error: "Catalog ingestion is disabled on the Render API.",
+    message: "Catalog ingestion is disabled on the Render API.",
+    startedAt: "2026-12-14T12:00:00.000Z",
+  });
+  assert.equal(parsed.success, false);
+  assert.equal(parsed.disabled, true);
+  assert.equal(parsed.ingestionOwner, "github-actions");
 });

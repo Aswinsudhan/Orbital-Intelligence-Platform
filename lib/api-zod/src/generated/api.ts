@@ -339,8 +339,17 @@ export const GetLastUpdateResponse = zod.object({
 
 
 /**
- * @summary Manually trigger a data refresh from CelesTrak
+ * @summary Reject manual data refresh on read-only Render API (delegated to GitHub Actions)
  */
+export const TriggerRefreshConflictResponse = zod.object({
+  "success": zod.literal(false),
+  "disabled": zod.literal(true),
+  "ingestionOwner": zod.literal("github-actions"),
+  "error": zod.string(),
+  "message": zod.string(),
+  "startedAt": zod.string()
+})
+
 export const TriggerRefreshResponse = zod.object({
   "success": zod.boolean(),
   "message": zod.string(),

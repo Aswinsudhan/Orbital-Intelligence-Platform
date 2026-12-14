@@ -86,11 +86,25 @@ export function validateSessionDatabaseUrl(
   return { valid: true };
 }
 
+export function getAdvisoryLockTag(lockKey: number | bigint): {
+  classId: number;
+  objId: number;
+  objSubId: 1;
+} {
+  const keyBig = BigInt.asUintN(64, BigInt(lockKey));
+  return {
+    classId: Number((keyBig >> 32n) & 0xffffffffn),
+    objId: Number(keyBig & 0xffffffffn),
+    objSubId: 1,
+  };
+}
+
 /**
  * Executes `fn` while holding a session-level PostgreSQL advisory lock (`pg_try_advisory_lock`)
  * on a single pinned direct-session connection. Rejects transaction-pooled URLs, tracks broken
- * socket connections via client error/end events, exposes `assertLockHeld()` so callers abort
- * immediately if the lock/connection drops, and always unlocks and cleans up in `finally`.
+ * socket connections via client error/end events, exposes async `assertLockHeld()` verifying
+ * exact `pg_locks` `(classid, objid, objsubid)` ownership, and cleanly unlocks/releases in `finally`
+ * (destroying the client only when the socket itself is broken or unlock fails).
  */
 export async function withPgAdvisoryLock<T>(
   pool: AdvisoryLockPool,
@@ -106,6 +120,7 @@ export async function withPgAdvisoryLock<T>(
   }
 
   const client = await pool.connect();
+  const { classId, objId, objSubId } = getAdvisoryLockTag(lockKey);
   let acquired = false;
   let connectionBroken = false;
   let unlockFailed = false;
@@ -144,14 +159,18 @@ export async function withPgAdvisoryLock<T>(
       }
       try {
         const res = await client.query(
-          "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND objid = $1 AND granted) AS held",
-          [lockKey],
+          "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND classid = $1::oid AND objid = $2::oid AND objsubid = $3 AND granted) AS held",
+          [classId, objId, objSubId],
         );
         if (res.rows?.[0] && "held" in res.rows[0] && !Boolean(res.rows[0].held)) {
-          connectionBroken = true;
           throw new Error("PostgreSQL advisory lock is no longer held by this session; aborting ingestion.");
         }
       } catch (err) {
+        if (err instanceof Error && err.message.includes("advisory lock is no longer held")) {
+          // Session is still connected (query returned held=false); lock ownership was lost externally
+          acquired = false;
+          throw err;
+        }
         connectionBroken = true;
         if (err instanceof Error && err.message.includes("advisory lock")) {
           throw err;
@@ -162,8 +181,13 @@ export async function withPgAdvisoryLock<T>(
   };
 
   try {
-    const lockRes = await client.query("SELECT pg_try_advisory_lock($1) AS acquired", [lockKey]);
-    acquired = Boolean(lockRes.rows?.[0]?.acquired);
+    try {
+      const lockRes = await client.query("SELECT pg_try_advisory_lock($1) AS acquired", [lockKey]);
+      acquired = Boolean(lockRes.rows?.[0]?.acquired);
+    } catch (lockErr) {
+      connectionBroken = true;
+      throw lockErr;
+    }
 
     if (!acquired) {
       return { acquired: false };
@@ -171,9 +195,6 @@ export async function withPgAdvisoryLock<T>(
 
     const result = await fn(lockContext);
     return { acquired: true, result };
-  } catch (err) {
-    connectionBroken = true;
-    throw err;
   } finally {
     detachListeners();
     if (acquired && !connectionBroken) {
@@ -182,14 +203,11 @@ export async function withPgAdvisoryLock<T>(
       } catch {
         unlockFailed = true;
       }
-    } else if (acquired) {
-      // Still best-effort unlock unless the socket itself already failed; destroy broken client on failure
-      try {
-        await client.query("SELECT pg_advisory_unlock($1)", [lockKey]);
-      } catch {
-        unlockFailed = true;
-      }
     }
-    await client.release(connectionBroken || unlockFailed);
+    try {
+      await client.release(connectionBroken || unlockFailed);
+    } catch {
+      // Ignore secondary release errors during cleanup
+    }
   }
 }

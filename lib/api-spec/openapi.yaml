@@ -280,14 +280,14 @@ paths:
     post:
       operationId: triggerRefresh
       tags: [admin]
-      summary: Manually trigger a data refresh from CelesTrak
+      summary: Reject manual data refresh on read-only Render API (delegated to GitHub Actions)
       responses:
-        "200":
-          description: Refresh triggered
+        "409":
+          description: Catalog ingestion is disabled on the Render API and delegated exclusively to the GitHub Actions ingestion worker
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/RefreshResult"
+                $ref: "#/components/schemas/RefreshDisabledResult"
 
   /admin/status:
     get:
@@ -853,6 +853,26 @@ components:
       properties:
         success:
           type: boolean
+        message:
+          type: string
+        startedAt:
+          type: string
+
+    RefreshDisabledResult:
+      type: object
+      required: [success, disabled, ingestionOwner, error, message, startedAt]
+      properties:
+        success:
+          type: boolean
+          enum: [false]
+        disabled:
+          type: boolean
+          enum: [true]
+        ingestionOwner:
+          type: string
+          enum: [github-actions]
+        error:
+          type: string
         message:
           type: string
         startedAt:

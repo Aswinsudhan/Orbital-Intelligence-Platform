@@ -54,59 +54,63 @@ export const DEFAULT_WORKER_FETCH_OPTIONS: FetchCatalogsOptions = {
   retryBaseDelayMs: 2000,
 };
 
+/**
+ * Guards every persistence batch/stage with an asynchronous PostgreSQL advisory-lock ownership check
+ * before starting the next DB operation. NOTE: If a batch query is already executing on a separate
+ * pooled connection when the advisory lock is dropped, that in-flight SQL call is not cancelled
+ * mid-statement; `assertLockHeld()` immediately prevents all subsequent batches from running.
+ */
 function guardStorageWithLock(
   storage: RefreshStorageAdapter,
   lockCtx: AdvisoryLockContext,
 ): RefreshStorageAdapter {
-  const ensureActive = () => {
-    if (lockCtx.isLockLost()) {
-      throw new Error("PostgreSQL advisory lock was lost; aborting remaining persistence.");
-    }
+  const ensureActive = async () => {
+    await lockCtx.assertLockHeld();
   };
 
   return {
     upsertSatelliteBatch: async (chunk) => {
-      ensureActive();
+      await ensureActive();
       return storage.upsertSatelliteBatch(chunk);
     },
     upsertDebrisBatch: async (chunk) => {
-      ensureActive();
+      await ensureActive();
       return storage.upsertDebrisBatch(chunk);
     },
     upsertSpaceObjectsBatch: storage.upsertSpaceObjectsBatch
       ? async (chunk) => {
-          ensureActive();
+          await ensureActive();
           return storage.upsertSpaceObjectsBatch!(chunk);
         }
       : undefined,
     insertTleHistoryBatch: storage.insertTleHistoryBatch
       ? async (chunk) => {
-          ensureActive();
+          await ensureActive();
           return storage.insertTleHistoryBatch!(chunk);
         }
       : undefined,
     recordCongestionShellSnapshots: storage.recordCongestionShellSnapshots
       ? async (rows) => {
-          ensureActive();
+          await ensureActive();
           return storage.recordCongestionShellSnapshots!(rows);
         }
       : undefined,
     detectAndRecordAnomalies: storage.detectAndRecordAnomalies
       ? async (noradIds, detectedAt) => {
-          ensureActive();
+          await ensureActive();
           return storage.detectAndRecordAnomalies!(noradIds, detectedAt);
         }
       : undefined,
     recordCongestionSnapshot: async (counts) => {
-      ensureActive();
+      await ensureActive();
       return storage.recordCongestionSnapshot(counts);
     },
     runPostIngestionAnalysis: async () => {
-      ensureActive();
+      await ensureActive();
       return storage.runPostIngestionAnalysis();
     },
     logRefreshOutcome: async (entry) => {
-      ensureActive();
+      await ensureActive();
       return storage.logRefreshOutcome(entry);
     },
   };
