@@ -147,10 +147,10 @@ export interface CelestrakFeedSpec {
  *   so it must be requested as OMM JSON (FORMAT=json); FORMAT=3le returns HTTP 404 "No GP data found" for 6-digit objects.
  */
 export const CELESTRAK_FEEDS: readonly CelestrakFeedSpec[] = [
-  { id: "stations", feedKey: "celestrak_stations", queryParam: "GROUP", queryValue: "stations", timeoutMs: 15000, category: "satellite" },
-  { id: "visual", feedKey: "celestrak_visual", queryParam: "GROUP", queryValue: "visual", timeoutMs: 15000, category: "satellite" },
+  { id: "stations", feedKey: "celestrak_stations", queryParam: "GROUP", queryValue: "stations", timeoutMs: 30000, category: "satellite" },
+  { id: "visual", feedKey: "celestrak_visual", queryParam: "GROUP", queryValue: "visual", timeoutMs: 30000, category: "satellite" },
   { id: "active", feedKey: "celestrak_active", queryParam: "GROUP", queryValue: "active", timeoutMs: 45000, category: "satellite" },
-  { id: "1999-025", feedKey: "celestrak_1999_025", queryParam: "INTDES", queryValue: "1999-025", timeoutMs: 20000, category: "debris" },
+  { id: "1999-025", feedKey: "celestrak_1999_025", queryParam: "INTDES", queryValue: "1999-025", timeoutMs: 25000, category: "debris" },
   { id: "iridium-33-debris", feedKey: "celestrak_iridium_33_debris", queryParam: "GROUP", queryValue: "iridium-33-debris", timeoutMs: 20000, category: "debris" },
   { id: "cosmos-2251-debris", feedKey: "celestrak_cosmos_2251_debris", queryParam: "GROUP", queryValue: "cosmos-2251-debris", timeoutMs: 20000, category: "debris" },
   { id: "analyst", feedKey: "celestrak_analyst", queryParam: "GROUP", queryValue: "analyst", timeoutMs: 20000, category: "debris" },
@@ -534,6 +534,7 @@ async function fetchGroupJsonAttempt(
 
   const feedKey = feedSpec.feedKey;
   const sanitizedUrl = sanitizeRequestUrl(url);
+  const startedAt = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -553,6 +554,10 @@ async function fetchGroupJsonAttempt(
           format: "JSON",
           url: sanitizedUrl,
           failureKind: "transport_error",
+          phase: "request_headers",
+          timeoutMs,
+          elapsedMs: Date.now() - startedAt,
+          aborted: controller.signal.aborted,
           ...diag,
         },
         "CelesTrak JSON fetch failed",
@@ -611,6 +616,8 @@ async function fetchGroupJsonAttempt(
           failureKind: "transport_error",
           phase: "response_body",
           httpStatus: resp.status,
+          timeoutMs,
+          elapsedMs: Date.now() - startedAt,
           aborted: controller.signal.aborted,
           ...diag,
         },
@@ -1093,12 +1100,6 @@ export async function fetchAllCatalogs(
   let totalRejected = 0;
 
   // 1. Fetch active/station/visual groups
-  const satTimeouts: Record<string, number> = {
-    stations: 15000,
-    visual: 15000,
-    active: 45000,
-  };
-
   const satOutcomes = await mapGroupsWithConcurrency(
     SATELLITE_GROUPS,
     options.concurrency,
@@ -1106,7 +1107,7 @@ export async function fetchAllCatalogs(
     (group) =>
       fetchCelestrakFeedJsonOnly(
         group,
-        resolveCelestrakFeed(group)?.timeoutMs ?? satTimeouts[group] ?? 20000,
+        resolveCelestrakFeed(group)?.timeoutMs ?? 30000,
         fetchFn,
         options,
       ),

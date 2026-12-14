@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  CELESTRAK_FEEDS,
   buildCelestrakFeedUrl,
   extractFetchErrorDiagnostics,
   fetchAllCatalogs,
@@ -556,4 +557,117 @@ test("fetchAllCatalogs isolates body-streaming AbortError to affected feed and c
 
   assert.equal(catalog.satellites.length, 1);
   assert.equal(catalog.debris.length, 1);
+});
+
+test("CELESTRAK_FEEDS provides >=30s timeout for stations and visual while preserving official GP query parameters", () => {
+  const byId = new Map(CELESTRAK_FEEDS.map((f) => [f.id, f]));
+  assert.equal(byId.size, 8);
+
+  const stations = byId.get("stations");
+  const visual = byId.get("visual");
+  const active = byId.get("active");
+  const fy1c = byId.get("1999-025");
+  const last30 = byId.get("last-30-days");
+
+  assert.equal(stations?.queryParam, "GROUP");
+  assert.equal(stations?.queryValue, "stations");
+  assert.ok((stations?.timeoutMs ?? 0) >= 30000);
+
+  assert.equal(visual?.queryParam, "GROUP");
+  assert.equal(visual?.queryValue, "visual");
+  assert.ok((visual?.timeoutMs ?? 0) >= 30000);
+
+  assert.equal(active?.queryParam, "GROUP");
+  assert.ok((active?.timeoutMs ?? 0) >= 45000);
+
+  assert.equal(fy1c?.queryParam, "INTDES");
+  assert.equal(fy1c?.queryValue, "1999-025");
+  assert.ok((fy1c?.timeoutMs ?? 0) >= 25000);
+
+  assert.equal(last30?.queryParam, "GROUP");
+  assert.equal(last30?.queryValue, "last-30-days");
+});
+
+test("fetchGroupJson distinguishes request_headers AbortError timeouts and recovers on retry", async () => {
+  const logged: Array<Record<string, unknown>> = [];
+  const origError = logger.error.bind(logger);
+  (logger as unknown as { error: (obj: Record<string, unknown>) => void }).error = (obj) => {
+    logged.push(obj);
+  };
+
+  let attempt = 0;
+  try {
+    const slowHeaderThenOkFetch: typeof fetch = async (_input, init) => {
+      attempt++;
+      if (attempt === 1) {
+        return new Promise<Response>((_resolve, reject) => {
+          const sig = init?.signal;
+          if (!sig) return reject(new Error("Missing signal"));
+          sig.addEventListener(
+            "abort",
+            () => reject(new DOMException("This operation was aborted", "AbortError")),
+            { once: true },
+          );
+        });
+      }
+      return new Response(JSON.stringify([SAMPLE_OMM_ISS]), { status: 200 });
+    };
+
+    const res = await fetchGroupJson("stations", 20, slowHeaderThenOkFetch, {
+      maxRetries: 1,
+      retryBaseDelayMs: 1,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(attempt, 2);
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0].phase, "request_headers");
+    assert.equal(logged[0].timeoutMs, 20);
+    assert.equal(logged[0].aborted, true);
+    assert.equal(logged[0].errorName, "AbortError");
+    assert.ok(typeof logged[0].elapsedMs === "number" && (logged[0].elapsedMs as number) >= 0);
+  } finally {
+    logger.error = origError;
+  }
+});
+
+test("fetchAllCatalogs isolates stations and visual header timeouts without aborting remaining feeds", async () => {
+  const requestedUrls: string[] = [];
+  const timeoutFirstTwoFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    requestedUrls.push(url);
+    if (url.includes("GROUP=stations") || url.includes("GROUP=visual")) {
+      throw new DOMException("This operation was aborted", "AbortError");
+    }
+    if (url.includes("GROUP=active")) {
+      return new Response(JSON.stringify([SAMPLE_OMM_ISS]), { status: 200 });
+    }
+    return new Response("[]", { status: 200 });
+  };
+
+  const catalog = await fetchAllCatalogs(timeoutFirstTwoFetch, new Date("2026-12-14T11:00:00Z"), {
+    concurrency: 1,
+    interGroupDelayMs: 0,
+    maxRetries: 2,
+    retryBaseDelayMs: 1,
+  });
+
+  // stations (3 attempts) + visual (3 attempts) + remaining 6 feeds (1 each) = 12 requests
+  assert.equal(requestedUrls.length, 12);
+  const stations = catalog.feedReports.find((r) => r.feedKey === "celestrak_stations");
+  const visual = catalog.feedReports.find((r) => r.feedKey === "celestrak_visual");
+  const active = catalog.feedReports.find((r) => r.feedKey === "celestrak_active");
+
+  assert.equal(stations?.status, "unavailable");
+  assert.equal(stations?.recordCount, 0);
+  assert.equal(stations?.lastSuccessAt, null);
+  assert.equal(stations?.errorMessage, "This operation was aborted");
+
+  assert.equal(visual?.status, "unavailable");
+  assert.equal(visual?.recordCount, 0);
+  assert.equal(visual?.lastSuccessAt, null);
+  assert.equal(visual?.errorMessage, "This operation was aborted");
+
+  assert.equal(active?.status, "connected");
+  assert.equal(active?.recordCount, 1);
+  assert.equal(catalog.satellites.length, 1);
 });
