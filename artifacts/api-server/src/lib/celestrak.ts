@@ -539,34 +539,36 @@ async function fetchGroupJsonAttempt(
 
   let resp: Response;
   try {
-    resp = await fetchFn(url, {
-      signal: controller.signal,
-      headers: { ...REQUEST_HEADERS, Accept: "application/json" },
-    });
-  } catch (err) {
-    clearTimeout(timer);
-    const diag = extractFetchErrorDiagnostics(err, "JSON fetch failed");
-    logger.error(
-      {
-        group: feedSpec.id,
-        feedKey,
-        format: "JSON",
-        url: sanitizedUrl,
-        failureKind: "transport_error",
-        ...diag,
-      },
-      "CelesTrak JSON fetch failed",
-    );
-    return {
-      ok: false,
-      items: [],
-      error: diag.summary,
-      retryable: true,
-    };
-  }
+    try {
+      resp = await fetchFn(url, {
+        signal: controller.signal,
+        headers: { ...REQUEST_HEADERS, Accept: "application/json" },
+      });
+    } catch (err) {
+      const diag = extractFetchErrorDiagnostics(err, "JSON fetch failed");
+      logger.error(
+        {
+          group: feedSpec.id,
+          feedKey,
+          format: "JSON",
+          url: sanitizedUrl,
+          failureKind: "transport_error",
+          ...diag,
+        },
+        "CelesTrak JSON fetch failed",
+      );
+      return {
+        ok: false,
+        items: [],
+        error: diag.summary,
+        retryable: true,
+      };
+    }
 
-  try {
     if (!resp.ok) {
+      if (resp.body && !resp.bodyUsed) {
+        await resp.body.cancel().catch(() => {});
+      }
       const error = `JSON feed HTTP ${resp.status}`;
       logger.error(
         {
@@ -592,7 +594,37 @@ async function fetchGroupJsonAttempt(
       };
     }
 
-    const rawText = await resp.text();
+    let rawText: string;
+    try {
+      rawText = await resp.text();
+    } catch (err) {
+      if (resp.body && !resp.bodyUsed) {
+        await resp.body.cancel().catch(() => {});
+      }
+      const diag = extractFetchErrorDiagnostics(err, "JSON response body read failed");
+      logger.error(
+        {
+          group: feedSpec.id,
+          feedKey,
+          format: "JSON",
+          url: sanitizedUrl,
+          failureKind: "transport_error",
+          phase: "response_body",
+          httpStatus: resp.status,
+          aborted: controller.signal.aborted,
+          ...diag,
+        },
+        "CelesTrak JSON response body stream failed",
+      );
+      return {
+        ok: false,
+        items: [],
+        error: diag.summary,
+        retryable: true,
+        httpStatus: resp.status,
+      };
+    }
+
     const providerError = detectHttp200ProviderError(rawText, "json");
     if (providerError) {
       logger.error(

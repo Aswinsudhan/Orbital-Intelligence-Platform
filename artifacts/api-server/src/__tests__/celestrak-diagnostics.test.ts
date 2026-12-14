@@ -339,3 +339,221 @@ test("resolveCelestrakFeed, buildCelestrakFeedUrl, and fetchers reject unsupport
 
   assert.equal(fetchCalled, false, "Unsupported feed identifiers must be rejected before calling fetch");
 });
+
+const SAMPLE_OMM_ISS = {
+  OBJECT_NAME: "ISS (ZARYA)",
+  OBJECT_ID: "1998-067A",
+  NORAD_CAT_ID: 25544,
+  OBJECT_TYPE: "PAYLOAD",
+  EPOCH: "2026-12-10T12:00:00.000000",
+  MEAN_MOTION: 15.5,
+  ECCENTRICITY: 0.0005,
+  INCLINATION: 51.64,
+  RA_OF_ASC_NODE: 120.5,
+  ARG_OF_PERICENTER: 80.2,
+  MEAN_ANOMALY: 240.1,
+  EPHEMERIS_TYPE: 0,
+  CLASSIFICATION_TYPE: "U",
+  ELEMENT_SET_NO: 999,
+  REV_AT_EPOCH: 45000,
+  BSTAR: 0.00012,
+  MEAN_MOTION_DOT: 0.00004,
+  MEAN_MOTION_DDOT: 0,
+};
+
+test("fetchGroupJson handles AbortError and network transport errors during resp.text() body streaming", async () => {
+  const logged: Array<Record<string, unknown>> = [];
+  const origError = logger.error.bind(logger);
+  (logger as unknown as { error: (obj: Record<string, unknown>) => void }).error = (obj) => {
+    logged.push(obj);
+  };
+
+  let cancelledCount = 0;
+
+  try {
+    // 1. Real AbortController timeout firing while consuming resp.text()
+    const slowBodyAbortFetch: typeof fetch = async (_input, init) =>
+      ({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        bodyUsed: false,
+        body: {
+          async cancel() {
+            cancelledCount++;
+          },
+        },
+        text() {
+          return new Promise<string>((_resolve, reject) => {
+            const sig = init?.signal;
+            if (!sig) return reject(new Error("Missing signal"));
+            if (sig.aborted) {
+              return reject(new DOMException("This operation was aborted", "AbortError"));
+            }
+            sig.addEventListener(
+              "abort",
+              () => reject(new DOMException("This operation was aborted", "AbortError")),
+              { once: true },
+            );
+          });
+        },
+      }) as unknown as Response;
+
+    const abortRes = await fetchGroupJson("active", 15, slowBodyAbortFetch, { maxRetries: 0 });
+    assert.equal(abortRes.ok, false);
+    assert.equal(abortRes.error, "This operation was aborted");
+    assert.equal(cancelledCount, 1);
+
+    // 2. Generic network reset thrown by resp.text()
+    const streamResetFetch: typeof fetch = async () =>
+      ({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        bodyUsed: false,
+        body: {
+          async cancel() {
+            cancelledCount++;
+          },
+        },
+        async text() {
+          const cause = Object.assign(new Error("read ECONNRESET"), {
+            name: "Error",
+            code: "ECONNRESET",
+            errno: -104,
+            syscall: "read",
+          });
+          throw new TypeError("terminated", { cause });
+        },
+      }) as unknown as Response;
+
+    const netRes = await fetchGroupJson("stations", 5000, streamResetFetch, { maxRetries: 0 });
+    assert.equal(netRes.ok, false);
+    assert.equal(netRes.error, "terminated (ECONNRESET: read ECONNRESET)");
+    assert.equal(cancelledCount, 2);
+
+    assert.equal(logged.length, 2);
+    assert.equal(logged[0].failureKind, "transport_error");
+    assert.equal(logged[0].phase, "response_body");
+    assert.equal(logged[0].errorName, "AbortError");
+    assert.equal(logged[0].aborted, true);
+    assert.equal(logged[0].httpStatus, 200);
+    assert.equal(logged[1].failureKind, "transport_error");
+    assert.equal(logged[1].phase, "response_body");
+    assert.equal(logged[1].causeCode, "ECONNRESET");
+  } finally {
+    logger.error = origError;
+  }
+});
+
+test("fetchGroupJson retries body-streaming errors cleanly on recovery and exhaustion", async () => {
+  let recoveryAttempts = 0;
+  const recoverFetch: typeof fetch = async () => {
+    recoveryAttempts++;
+    if (recoveryAttempts === 1) {
+      return {
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        bodyUsed: false,
+        async text() {
+          throw new DOMException("This operation was aborted", "AbortError");
+        },
+      } as unknown as Response;
+    }
+    return new Response(JSON.stringify([SAMPLE_OMM_ISS]), { status: 200 });
+  };
+
+  const recovered = await fetchGroupJson("stations", 5000, recoverFetch, {
+    maxRetries: 2,
+    retryBaseDelayMs: 1,
+  });
+  assert.equal(recovered.ok, true);
+  assert.equal(recoveryAttempts, 2);
+  assert.equal(recovered.items.length, 1);
+
+  let exhaustedAttempts = 0;
+  const alwaysBodyAbortFetch: typeof fetch = async () => {
+    exhaustedAttempts++;
+    return {
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      bodyUsed: false,
+      async text() {
+        throw new DOMException("This operation was aborted", "AbortError");
+      },
+    } as unknown as Response;
+  };
+
+  const exhausted = await fetchGroupJson("active", 5000, alwaysBodyAbortFetch, {
+    maxRetries: 2,
+    retryBaseDelayMs: 1,
+  });
+  assert.equal(exhausted.ok, false);
+  assert.equal(exhausted.error, "This operation was aborted");
+  assert.equal(exhaustedAttempts, 3);
+});
+
+test("fetchAllCatalogs isolates body-streaming AbortError to affected feed and continues remaining feeds", async () => {
+  const sample1999Debris = {
+    ...SAMPLE_OMM_ISS,
+    OBJECT_NAME: "FENGYUN 1C DEB",
+    OBJECT_ID: "1999-025DX",
+    NORAD_CAT_ID: 31114,
+    OBJECT_TYPE: "DEBRIS",
+  };
+
+  const requestedFeeds: string[] = [];
+  const partialBodyAbortFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    requestedFeeds.push(url);
+
+    if (url.includes("GROUP=stations")) {
+      return new Response(JSON.stringify([SAMPLE_OMM_ISS]), { status: 200 });
+    }
+    if (url.includes("GROUP=active")) {
+      return {
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        bodyUsed: false,
+        async text() {
+          throw new DOMException("This operation was aborted", "AbortError");
+        },
+      } as unknown as Response;
+    }
+    if (url.includes("INTDES=1999-025")) {
+      return new Response(JSON.stringify([sample1999Debris]), { status: 200 });
+    }
+    return new Response("[]", { status: 200 });
+  };
+
+  const catalog = await fetchAllCatalogs(partialBodyAbortFetch, new Date("2026-12-11T12:00:00Z"), {
+    concurrency: 1,
+    interGroupDelayMs: 0,
+    maxRetries: 1,
+    retryBaseDelayMs: 1,
+  });
+
+  // 7 feeds attempted once + 1 feed (active) retried once = 9 total HTTP requests; all 8 feeds reported
+  assert.equal(requestedFeeds.length, 9);
+  assert.ok(requestedFeeds.some((u) => u.includes("GROUP=last-30-days")));
+
+  const activeReport = catalog.feedReports.find((r) => r.feedKey === "celestrak_active");
+  assert.ok(activeReport);
+  assert.equal(activeReport.status, "unavailable");
+  assert.equal(activeReport.recordCount, 0);
+  assert.equal(activeReport.errorMessage, "This operation was aborted");
+
+  const stationsReport = catalog.feedReports.find((r) => r.feedKey === "celestrak_stations");
+  assert.equal(stationsReport?.status, "connected");
+  assert.equal(stationsReport?.recordCount, 1);
+
+  const fy1cReport = catalog.feedReports.find((r) => r.feedKey === "celestrak_1999_025");
+  assert.equal(fy1cReport?.status, "connected");
+  assert.equal(fy1cReport?.recordCount, 1);
+
+  assert.equal(catalog.satellites.length, 1);
+  assert.equal(catalog.debris.length, 1);
+});
